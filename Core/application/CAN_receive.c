@@ -77,6 +77,7 @@ extern CAN_HandleTypeDef hcan2;
         (ptr)->speed_rpm = (uint16_t)((data)[2] << 8 | (data)[3]);      \
         (ptr)->given_current = (uint16_t)((data)[4] << 8 | (data)[5]);  \
         (ptr)->temperate = (data)[6];                                   \
+        (ptr)->rx_cnt++;                                                \
     }
 // 电机反馈状态结构体
 typedef struct {
@@ -95,7 +96,7 @@ motor data,  0:chassis motor1 3508;1:chassis motor3 3508;2:chassis motor3 3508;3
 4:yaw gimbal motor 6020;5:pitch gimbal motor 6020;6:trigger motor 2006;
 电机数据, 0:底盘电机1 3508电机,  1:底盘电机2 3508电机,2:底盘电机3 3508电机,3:底盘电机4 3508电机;
 4:yaw云台电机 6020电机; 5:pitch云台电机 6020电机; 6:拨弹电机 2006电机*/
-static motor_measure_t motor_chassis[7];
+static motor_measure_t motor_chassis[8];  // 0-3: CAN1 M3508, 4-7: CAN2 GM6020(0x205-0x208)
 static motor_measure_t motor_can2[3];   // CAN2 上的 3508：0/1=击球臂(0x201/0x202)，2=抛球蓄力(0x203)
 s_motor_data_t DM4340_Date[3]; // DM4340电机数据数组，支持3个电机
 
@@ -129,10 +130,7 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
           case CAN_3508_M1_ID:
           case CAN_3508_M2_ID:
           case CAN_3508_M3_ID:
-          case CAN_3508_M4_ID:
-          case CAN_YAW_MOTOR_ID:
-          case CAN_PIT_MOTOR_ID:
-          case CAN_TRIGGER_MOTOR_ID:
+          case CAN_3508_M4_ID:      // CAN1 只挂 M3508，0x205+ 留给 CAN2 的 GM6020
           {
               static uint8_t i = 0;
               //get motor id
@@ -151,13 +149,26 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     if (hcan->Instance == CAN2)
     {
         HAL_CAN_GetRxMessage(&hcan2, CAN_RX_FIFO0, &rx_header_can2, rx_data_can2); // 从FIFO中接收消息至rx_header_can2
-        // CAN2 上的 3 个 M3508：0x201/0x202=击球臂双电机，0x203=抛球蓄力
-        // (DM4340 暂停用：原 0x11/12/13 解码及 DM 控制函数保留在本文件中、未被调用，便于日后恢复)
+
+
+        // 舵轮底盘: GM6020转向电机 0x205-0x208 (对应模组1-4)
+        // 保存到motor_chassis[4-7]，与原云台电机位置复用
         switch (rx_header_can2.StdId)
         {
-            case CAN_3508_M1_ID:   // 0x201 击球臂电机A
-            case CAN_3508_M2_ID:   // 0x202 击球臂电机B
-            case CAN_3508_M3_ID:   // 0x203 抛球蓄力电机
+            case CAN_YAW_MOTOR_ID:      // 0x205 模组1转向
+            case CAN_PIT_MOTOR_ID:      // 0x206 模组2转向
+            case CAN_TRIGGER_MOTOR_ID:  // 0x207 模组3转向
+            case 0x208:                 // 0x208 模组4转向
+            {
+                uint8_t idx = rx_header_can2.StdId - CAN_YAW_MOTOR_ID + 4;  // 4..7
+                get_motor_measure(&motor_chassis[idx], rx_data_can2);
+                break;
+            }
+
+            // 保留原CAN2 M3508支持(如果需要)
+            case CAN_3508_M1_ID:   // 0x201
+            case CAN_3508_M2_ID:   // 0x202
+            case CAN_3508_M3_ID:   // 0x203
             {
                 uint8_t idx = rx_header_can2.StdId - CAN_3508_M1_ID;  // 0..2
                 get_motor_measure(&motor_can2[idx], rx_data_can2);
@@ -356,6 +367,22 @@ const motor_measure_t *get_trigger_motor_measure_point(void)
 const motor_measure_t *get_chassis_motor_measure_point(uint8_t i)
 {
     return &motor_chassis[(i & 0x03)];
+}
+
+/**
+  * @brief          return the swerve steer motor (GM6020) data point
+  * @param[in]      i: motor number,range [0,3] for modules 1-4
+  * @retval         motor data point
+  */
+/**
+  * @brief          返回舵轮转向电机(GM6020)数据指针
+  * @param[in]      i: 电机编号,范围[0,3]对应模组1-4
+  * @retval         电机数据指针
+  */
+const motor_measure_t *get_swerve_steer_motor_measure_point(uint8_t i)
+{
+    // 转向电机保存在motor_chassis[4-7]，对应模组0-3
+    return &motor_chassis[4 + (i & 0x03)];
 }
 
 // 返回 CAN2 上第 i 个 M3508 反馈数据指针 (i∈[0,2]：0/1=击球臂，2=抛球蓄力)

@@ -76,6 +76,7 @@ typedef struct
     uint8_t temperate;      //电机温度
     int16_t last_ecd;       //上次转子机械角度
     float    real_angle;    //转子角度(度, ecd/8192*360)，供多圈累加
+    uint32_t rx_cnt;        //收到的反馈帧计数，0 表示电机从未在线
 } motor_measure_t;
 
 
@@ -175,6 +176,19 @@ extern const motor_measure_t *get_trigger_motor_measure_point(void);
   * @retval         电机数据指针
   */
 extern const motor_measure_t *get_chassis_motor_measure_point(uint8_t i);
+
+/**
+  * @brief          return the swerve steer motor (GM6020) data point
+  * @param[in]      i: motor number,range [0,3] for modules 1-4
+  * @retval         motor data point
+  */
+/**
+  * @brief          返回舵轮转向电机(GM6020)数据指针
+  * @param[in]      i: 电机编号,范围[0,3]对应模组1-4
+  * @retval         电机数据指针
+  */
+extern const motor_measure_t *get_swerve_steer_motor_measure_point(uint8_t i);
+
 
 /* ===== CAN2 上的 3 个 M3508：0=击球臂A(0x201) 1=击球臂B(0x202) 2=抛球蓄力(0x203) ===== */
 /* 向 CAN2 下发 3 路电流(0x200 广播帧)。击球臂双电机反相由调用方传 (+I,-I)。 */

@@ -20,8 +20,8 @@
 #include "led_indicator.h"
 #include "imu_filter.h"
 #include "host_comm.h"
-#include "chassis.h"
-#include "striker.h"
+#include "swerve_chassis.h"
+// #include "striker.h"  // 暂时不需要击球臂
 
 #include <math.h>
 #include <stdio.h>
@@ -32,13 +32,15 @@
 #define RC_DEADZONE            0.05f     // 摇杆死区(归一化)，5%
 #define REMOTE_AUTO_GAIN       5.0f      // 自动模式下遥控叠加增益
 #define HOST_COORD_SCALE       100.0f    // 上位机坐标缩放(像素 -> 速度)
+#define STEER_ONLY_MAX_ANGLE   1.5707963f // 右摇杆左右打满对应的舵向角(rad, 90°)
 
-// 遥控四通道归一化结果（已套死区）
+// 遥控四通道归一化结果（已套死区）。DJI 通道定义：
+//   ch[0] 右摇杆左右  ch[1] 右摇杆前后  ch[2] 左摇杆左右  ch[3] 左摇杆前后
 typedef struct {
-    float x;   // 左右平移(Vy)
-    float y;   // 前后(Vx)
-    float z;   // 旋转(Wz)
-    float w;   // 速度倍率
+    float rx;  // 右摇杆左右，右推为正
+    float ry;  // 右摇杆前后，前推为正
+    float lx;  // 左摇杆左右，右推为正
+    float ly;  // 左摇杆前后，前推为正
 } remote_input_t;
 
 static const RC_ctrl_t *rc_ctrl_point;               // 遥控器数据指针
@@ -80,10 +82,10 @@ static int read_remote_input(remote_input_t *input)
         return 0;
     }
 
-    input->z = apply_deadzone(-((float)rc_ctrl_point->rc.ch[0]) / RC_CH_MAX); // 旋转(Wz)
-    input->y = apply_deadzone( ((float)rc_ctrl_point->rc.ch[1]) / RC_CH_MAX); // 前后(Vx) 上下摇杆
-    input->x = apply_deadzone(-((float)rc_ctrl_point->rc.ch[2]) / RC_CH_MAX); // 左右平移(Vy) 左右摇杆
-    input->w = apply_deadzone( ((float)rc_ctrl_point->rc.ch[3]) / RC_CH_MAX); // 速度倍率
+    input->rx = apply_deadzone((float)rc_ctrl_point->rc.ch[0] / RC_CH_MAX);
+    input->ry = apply_deadzone((float)rc_ctrl_point->rc.ch[1] / RC_CH_MAX);
+    input->lx = apply_deadzone((float)rc_ctrl_point->rc.ch[2] / RC_CH_MAX);
+    input->ly = apply_deadzone((float)rc_ctrl_point->rc.ch[3] / RC_CH_MAX);
 
     return 1;
 }
@@ -119,11 +121,13 @@ static void remote_update(void)
             rc_sw_last = s;
         }
 
-        // 左拨杆 s[1] 驱动发球(与底盘右拨杆共存)：上/初始=空闲，中档=准备蓄力，下拨=发球
+        // 左拨杆 s[1] 暂不使用
+        /*
         char c = rc_ctrl_point->rc.s[1];
         if (c == '\001' || c == '\000') { striker_set_mode(STRIKER_IDLE); }
         else if (c == '\003')           { striker_set_mode(STRIKER_PREPARE); }
         else if (c == '\002')           { striker_set_mode(STRIKER_SERVE); }
+        */
     }
 }
 
@@ -143,13 +147,23 @@ static void calibration_update(void)
     }
 }
 
-// mode 1：纯遥控模式
+// mode 1：遥控舵轮底盘
+//   左摇杆前后 -> 前进后退(vx)    左摇杆左右 -> 左右平移(vy)
+//   右摇杆前后 -> 底盘旋转(wz)    右摇杆左右 -> 仅转舵向(其余摇杆回中时生效)
 static void manual_chassis_update(void)
 {
     remote_input_t input;
 
-    if (read_remote_input(&input)) {
-        chassis_set_velocity(input.y, input.x, input.z, input.w + 1.0f);
+    if (!read_remote_input(&input)) {
+        return;
+    }
+
+    if (input.ly != 0.0f || input.lx != 0.0f || input.ry != 0.0f) {
+        swerve_chassis_set_velocity(input.ly, -input.lx, input.ry);
+    } else if (input.rx != 0.0f) {
+        swerve_chassis_set_steer_only(-input.rx * STEER_ONLY_MAX_ANGLE);
+    } else {
+        swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
     }
 }
 
@@ -168,11 +182,11 @@ static void auto_chassis_update(void)
         float wz_compensation = pid_calc(&wz_pid, target_wz, current_angle);
 
         // 上位机坐标 + 遥控融合
-        float vx = -((float)host_x / HOST_COORD_SCALE) + input.y * REMOTE_AUTO_GAIN;
-        float vy = input.x * REMOTE_AUTO_GAIN + wz_compensation;
-        float wz = -((float)host_y / HOST_COORD_SCALE) + input.z * REMOTE_AUTO_GAIN;
+        float vx = -((float)host_x / HOST_COORD_SCALE) + input.ly * REMOTE_AUTO_GAIN;
+        float vy = -input.lx * REMOTE_AUTO_GAIN + wz_compensation;
+        float wz = -((float)host_y / HOST_COORD_SCALE) + input.ry * REMOTE_AUTO_GAIN;
 
-        chassis_set_velocity(vx, vy, wz, input.w + 1.0f);
+        swerve_chassis_set_velocity(vx, vy, wz);
     }
 }
 
@@ -192,7 +206,7 @@ static void state_machine_update(void)
     }
 
     if (control_mode == 3) {
-        chassis_stop();            // 失能
+        swerve_chassis_stop();            // 失能
     }
 }
 
@@ -211,15 +225,9 @@ static void imu_kalman_update(void)
 // 遥测发送（频率由 robot_control_tick 分频控制，已移出控制热路径）
 static void telemetry_update(void)
 {
-    striker_debug_t striker;
-    striker_get_debug(&striker);
+    /* 暂时简化遥测，只发送基本状态 */
     snprintf(telemetry_buffer, sizeof(telemetry_buffer),
-             "STR,%d,%.2f,%.2f,%ld,%.2f,%.2f,%ld,%d,%d,%u,%u\r\n",
-             striker.mode,
-             striker.arm_pos, striker.arm_target, (long)striker.arm_turns,
-             striker.toss_pos, striker.toss_target, (long)striker.toss_turns,
-             striker.arm_current, striker.toss_current,
-             striker.magnet_on, striker.serve_current_on);
+             "SWERVE,mode=%d\r\n", control_mode);
     uart_queue_send(telemetry_buffer, strlen(telemetry_buffer));
 }
 
@@ -255,8 +263,8 @@ void robot_control_init(void)
     can_filter_init();                  // CAN 过滤器初始化
     remote_control_init();              // 遥控器初始化(USART3 DMA + 空闲中断)
 
-    chassis_init();                     // 四路底盘速度环 PID 初始化
-    striker_init();                     // 击球臂/抛球(CAN2 三电机) 双环级联 PID 初始化
+    swerve_chassis_init();              // 舵轮底盘初始化
+    // striker_init();                  // 击球臂暂时不用
 
     pid_init(&wz_pid, 1.5f, 0.00f, 0.0f, 500.0f, 660.0f);       // Wz 正对方向 PID
 }
@@ -277,11 +285,11 @@ void robot_control_tick(uint32_t tick_ms)
     current_time_stamp = tick_ms;
 
     /* ---- 1kHz：完整控制链(与重构前等价，dt 恒 1ms) ---- */
-    striker_update(current_time_stamp); // 击球臂/抛球：多圈角度 + 双环级联 + CAN2 下发
+    // striker_update(current_time_stamp); // 击球臂暂不使用
     imu_update();             // BMI088 读取
     remote_update();          // 遥控器 + 模式选择
-    state_machine_update();   // 状态机 + 麦轮解算
-    chassis_update();         // 底盘速度环 + 电流下发
+    state_machine_update();   // 状态机 + 舵轮解算
+    swerve_chassis_update();  // 舵轮底盘更新
     imu_kalman_update();      // 加速度卡尔曼
 
     /* ---- 低频任务：模运算分频 + 相位错开(避开 ==0 拥挤) ---- */

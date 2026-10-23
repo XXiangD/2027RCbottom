@@ -1,0 +1,57 @@
+/**
+  ******************************************************************************
+  * @file    swerve_module.h
+  * @brief   单个舵轮模组：GM6020 转向(CAN2, 角度-速度串级) + M3508 驱动(CAN1, 速度环)
+  *
+  *   模组 i (0-3) 对应电机 ID i+1：
+  *     M3508  反馈 0x201+i，控制帧 0x200 第 i 路
+  *     GM6020 反馈 0x205+i，控制帧 0x1FF 第 i 路
+  *   本模块只做 PID 计算，CAN 下发由 swerve_chassis 统一打包。
+  ******************************************************************************
+  */
+#ifndef SWERVE_MODULE_H
+#define SWERVE_MODULE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include <stdint.h>
+
+typedef enum {
+    SWERVE_MODULE_1 = 0,
+    SWERVE_MODULE_2 = 1,
+    SWERVE_MODULE_3 = 2,
+    SWERVE_MODULE_4 = 3,
+    SWERVE_MODULE_COUNT = 4
+} swerve_module_id_t;
+
+typedef struct {
+    float angle;          // 当前舵向角(rad, [-pi, pi], 已扣零点)
+    float wheel_speed;    // 当前 M3508 转子转速(rpm)
+    float target_angle;   // 目标舵向角(rad)
+    float target_speed;   // 目标 M3508 转子转速(rpm)
+    uint8_t enabled;      // 0 = 失能(输出 0 电流)
+    int16_t steer_output; // 本拍 GM6020 输出
+    int16_t drive_output; // 本拍 M3508 输出
+} swerve_module_state_t;
+
+/* PID 初始化 */
+void swerve_module_init(uint8_t module_id);
+
+/* 设置目标(自动使能)。舵向超过 90° 时就近反转轮向，避免大角度转舵 */
+void swerve_module_set_target(uint8_t module_id, float target_angle, float target_speed);
+
+/* 失能：输出 0 电流并清积分 */
+void swerve_module_stop(uint8_t module_id);
+
+/* 读取反馈 + PID 计算，结果写入 steer_output / drive_output */
+void swerve_module_update(uint8_t module_id);
+
+const swerve_module_state_t *swerve_module_get_state(uint8_t module_id);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SWERVE_MODULE_H */

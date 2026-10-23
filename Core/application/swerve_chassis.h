@@ -1,0 +1,38 @@
+/**
+  ******************************************************************************
+  * @file    swerve_chassis.h
+  * @brief   舵轮底盘：运动学逆解 + 四模组 CAN 统一下发
+  *
+  *   坐标系：x 向前，y 向左，wz 逆时针为正；舵向角 0 = 正前方，逆时针为正。
+  *   CAN1 0x200 -> 四个 M3508，CAN2 0x1FF -> 四个 GM6020。
+  ******************************************************************************
+  */
+#ifndef SWERVE_CHASSIS_H
+#define SWERVE_CHASSIS_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include <stdint.h>
+
+void swerve_chassis_init(void);
+
+/* 底盘速度(归一化 [-1, 1])：vx 前后，vy 左右(左正)，wz 旋转(逆时针正)。
+ * 全为 0 时舵向保持当前角度、轮速为 0。 */
+void swerve_chassis_set_velocity(float vx, float vy, float wz);
+
+/* 只转舵向、不驱动轮子：angle 为目标舵向角(rad) */
+void swerve_chassis_set_steer_only(float angle);
+
+/* 所有模组失能(输出 0) */
+void swerve_chassis_stop(void);
+
+/* 每控制拍调用：各模组 PID + CAN1/CAN2 下发 */
+void swerve_chassis_update(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SWERVE_CHASSIS_H */
