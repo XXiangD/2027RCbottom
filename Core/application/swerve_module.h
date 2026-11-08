@@ -45,6 +45,10 @@ void swerve_module_set_target(uint8_t module_id, float target_angle, float targe
 /* 失能：输出 0 电流并清积分 */
 void swerve_module_stop(uint8_t module_id);
 
+/* 强制舵向归零(角度 0)、轮速 0，绕过 set_target 的 90° 反转优化。
+ * 用于上电/失能回零：宁可转 180° 也要把前侧转朝前。 */
+void swerve_module_home(uint8_t module_id);
+
 /* 读取反馈 + PID 计算，结果写入 steer_output / drive_output */
 void swerve_module_update(uint8_t module_id);
 

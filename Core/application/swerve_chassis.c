@@ -15,13 +15,15 @@
 #define ACTIVE_MODULES     0x0FU
 
 /* 各模组相对底盘中心的方向(单位向量，x 前 y 左)。
- * 假设布局：1 右前，2 左前，3 左后，4 右后，按实车修改。 */
+ * 实车布局(从车后往前看)：1 右后，2 左后，3 左前，4 右前，CAN ID 与序号对应。 */
 static const float module_pos[SWERVE_MODULE_COUNT][2] = {
-    { 0.7071f, -0.7071f },   // 模组1 右前
-    { 0.7071f,  0.7071f },   // 模组2 左前
-    {-0.7071f,  0.7071f },   // 模组3 左后
-    {-0.7071f, -0.7071f },   // 模组4 右后
+    {-0.7071f, -0.7071f },   // 模组1 右后
+    {-0.7071f,  0.7071f },   // 模组2 左后
+    { 0.7071f,  0.7071f },   // 模组3 左前
+    { 0.7071f, -0.7071f },   // 模组4 右前
 };
+
+static float s_drive_scale = 1.0f;   // 速度倍率，由遥控右摇杆前后控制 [0, 2]
 
 static int module_active(uint8_t i)
 {
@@ -62,7 +64,25 @@ void swerve_chassis_set_velocity(float vx, float vy, float wz)
             /* 无运动指令：舵向保持，轮子停 */
             swerve_module_set_target(i, m->target_angle, 0.0f);
         } else {
-            swerve_module_set_target(i, atan2f(wheel_vy[i], wheel_vx[i]), mag * DRIVE_MAX_RPM);
+            swerve_module_set_target(i, atan2f(wheel_vy[i], wheel_vx[i]),
+                                     mag * DRIVE_MAX_RPM * s_drive_scale);
+        }
+    }
+}
+
+void swerve_chassis_set_drive_scale(float scale)
+{
+    if (scale < 0.0f) { scale = 0.0f; }
+    if (scale > 2.0f) { scale = 2.0f; }
+    s_drive_scale = scale;
+}
+
+void swerve_chassis_home(void)
+{
+    /* 舵向强制归零(前侧朝前)、驱动停；上电及失能期间调用 */
+    for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; i++) {
+        if (module_active(i)) {
+            swerve_module_home(i);
         }
     }
 }

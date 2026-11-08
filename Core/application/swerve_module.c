@@ -18,9 +18,17 @@
 #define GM6020_ECD_RANGE         8192.0f
 
 /* 舵向零点(ecd, 0-8191)：轮子朝正前方、且 M3508 正转 = 向前 时的编码器值。
- * 若某个模组正转时轮子向后，把它的零点 +4096(转 180°) 即可，无需改驱动方向。
+ * 实车标定值(布局：0右后 1左后 2左前 3右前，从车后往前看)。
  * -1 表示上电后取第一帧反馈作为零点(上电前须手动把轮子摆正)。 */
-static const int32_t steer_zero_ecd_cfg[SWERVE_MODULE_COUNT] = { -1, -1, -1, -1 };
+static const int32_t steer_zero_ecd_cfg[SWERVE_MODULE_COUNT] = { 5444, 5, 6666, 6792 };
+
+/* 舵向正转方向：+1 = GM6020 正转时逆时针(从上往下看)，-1 = 顺时针。
+ * 若旋转时四个舵向角方向全部反转，把所有值改为 -1。 */
+static const float steer_dir[SWERVE_MODULE_COUNT] = { -1.0f, -1.0f, -1.0f, -1.0f };
+
+/* 轮向正转方向：+1 = M3508 正转时车轮向前，-1 = 向后(镜像安装)。
+ * 左侧两个模组(1左后 2左前)镜像安装，正转向后，取 -1。 */
+static const float drive_dir[SWERVE_MODULE_COUNT] = { 1.0f, -1.0f, -1.0f, 1.0f };
 
 /* GM6020 角度环：误差(rad) -> 目标转速(rpm) */
 #define STEER_ANGLE_KP           150.0f
@@ -120,6 +128,20 @@ void swerve_module_stop(uint8_t module_id)
     reset_pid_state(&drive_pid[module_id]);
 }
 
+void swerve_module_home(uint8_t module_id)
+{
+    if (module_id >= SWERVE_MODULE_COUNT) {
+        return;
+    }
+
+    swerve_module_state_t *m = &module_states[module_id];
+    /* 直接锁目标到 0(前侧朝前)，不走 set_target 的 90° 反转优化，
+     * 即使当前舵向在 π 附近也会物理转 180° 回到正前方。 */
+    m->target_angle = 0.0f;
+    m->target_speed = 0.0f;
+    m->enabled = 1;
+}
+
 void swerve_module_update(uint8_t module_id)
 {
     if (module_id >= SWERVE_MODULE_COUNT) {
@@ -144,8 +166,8 @@ void swerve_module_update(uint8_t module_id)
     }
 
     float ecd_diff = (float)steer_motor->ecd - (float)steer_zero_ecd[module_id];
-    m->angle = wrap_angle(ecd_diff / GM6020_ECD_RANGE * SWERVE_2PI);
-    m->wheel_speed = (float)drive_motor->speed_rpm;
+    m->angle = wrap_angle(ecd_diff / GM6020_ECD_RANGE * SWERVE_2PI * steer_dir[module_id]);
+    m->wheel_speed = (float)drive_motor->speed_rpm * drive_dir[module_id];
 
     if (!m->enabled) {
         return;
@@ -154,12 +176,13 @@ void swerve_module_update(uint8_t module_id)
     /* 角度误差先归一化，避免 ±pi 附近绕远路 */
     float angle_err = wrap_angle(m->target_angle - m->angle);
     float steer_speed_ref = pid_calc(&steer_angle_pid[module_id], angle_err, 0.0f);
-    m->steer_output = (int16_t)pid_calc(&steer_speed_pid[module_id], steer_speed_ref,
-                                        (float)steer_motor->speed_rpm);
+    m->steer_output = (int16_t)(pid_calc(&steer_speed_pid[module_id], steer_speed_ref,
+                                         (float)steer_motor->speed_rpm * steer_dir[module_id])
+                                * steer_dir[module_id]);
 
     if (drive_motor->rx_cnt != 0) {
-        m->drive_output = (int16_t)pid_calc(&drive_pid[module_id], m->target_speed,
-                                            m->wheel_speed);
+        m->drive_output = (int16_t)(pid_calc(&drive_pid[module_id], m->target_speed,
+                                             m->wheel_speed) * drive_dir[module_id]);
     }
 }
 

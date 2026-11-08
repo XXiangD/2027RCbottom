@@ -101,5 +101,8 @@ extern void remote_control_init(void);
   */
 extern const RC_ctrl_t *get_remote_control_point(void);
 
+/* 最近 100 ms 内收到过完整帧返回 1 */
+uint8_t remote_control_is_online(void);
+
 void remote_control_uart3_handler(void);
 #endif

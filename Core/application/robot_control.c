@@ -3,69 +3,130 @@
   * @file    robot_control.c
   * @brief   主控制链、状态机、遥测和外部触发处理
   *
-  *   本模块的控制逻辑从原 main.c 的 while(1) / app_scheduler 迁移而来，
-  *   行为与重构前逐行等价；迁移期间做过的修正：type==2 空指针保护、
-  *   拨杆 s 比较 | -> ||。robot_control_tick() 每个 1kHz 节拍执行一次完整控制链。
+  *   robot_control_tick() 每个 1kHz 节拍更新遥控、OPS 自动往返和底盘控制。
   ******************************************************************************
   */
 #include "robot_control.h"
 
 #include "main.h"
 #include "bsp_can.h"
-#include "pid.h"
 #include "scheduler.h"
-#include "CAN_receive.h"
 #include "remote_control.h"
 #include "BMI088driver.h"
 #include "led_indicator.h"
 #include "imu_filter.h"
 #include "host_comm.h"
 #include "swerve_chassis.h"
-// #include "striker.h"  // 暂时不需要击球臂
+#include "ops_positioning.h"
+#include "position_controller.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-#define TELEM_PERIOD_MS        20U       // 遥测发送周期(ms)，20=50Hz
+#define DEBUG_PERIOD_MS        20U       // 调试快照周期(ms)，20=50Hz
 #define RC_CH_MAX              660.0f    // 遥控通道归一化满量程
 #define RC_DEADZONE            0.05f     // 摇杆死区(归一化)，5%
-#define REMOTE_AUTO_GAIN       5.0f      // 自动模式下遥控叠加增益
-#define HOST_COORD_SCALE       100.0f    // 上位机坐标缩放(像素 -> 速度)
-#define STEER_ONLY_MAX_ANGLE   1.5707963f // 右摇杆左右打满对应的舵向角(rad, 90°)
 
-// 遥控四通道归一化结果（已套死区）。DJI 通道定义：
+// 遥控四通道归一化结果。DJI 通道定义：
 //   ch[0] 右摇杆左右  ch[1] 右摇杆前后  ch[2] 左摇杆左右  ch[3] 左摇杆前后
 typedef struct {
-    float rx;  // 右摇杆左右，右推为正
-    float ry;  // 右摇杆前后，前推为正
-    float lx;  // 左摇杆左右，右推为正
-    float ly;  // 左摇杆前后，前推为正
+    float rx;    // 右摇杆左右，右推为正 → 底盘旋转(wz)
+    float lx;    // 左摇杆左右，右推为正 → 左右平移(vy)
+    float ly;    // 左摇杆前后，前推为正 → 前进后退(vx)
+    float speed; // 右摇杆前后，前推为正，无死区 → 速度倍率 [0, 2]
 } remote_input_t;
 
 static const RC_ctrl_t *rc_ctrl_point;               // 遥控器数据指针
-static char telemetry_buffer[256];                   // 遥测输出缓冲
+static uint32_t current_time_stamp;
 
-static motor_pid_t wz_pid;                           // Wz 轴回正 PID
+// 右拨杆：1=遥控、2=自动、3=失能。上电/重连不会直接启动自动路线。
+static int control_mode = 3;
+static char rc_sw_last;
+static uint8_t rc_online_last;
 
-// 状态机：拨杆边沿检测 + 校准计时
-static int control_mode = 3;          // 控制模式(原 type)：0=校准 1=遥控 2=自动 3=失能
-static char rc_sw_last = 0;           // 上一拍右拨杆值，用于边沿触发
-static uint32_t calib_start_stamp = 0; // 进入校准(mode 0)的起始时间戳(g_tick, ms)
+#define OPS_BOOT_WAIT_MS       16000U
+#define OPS_ZERO_RETRY_MS      500U
+#define AUTO_REZERO_TIMEOUT_MS 3000U
+#define OPS_ZERO_XY_MM         2.0f
+#define OPS_ZERO_ANGLE_DEG     1.0f
+static uint8_t ops_zeroed;
 
-// BMI088 变量
+// 上电归零与每轮出发归零共用发送/确认逻辑，必须收到指令之后的新帧。
+typedef struct {
+    uint8_t sent;
+    uint32_t sent_ms;
+    uint32_t sent_frame;
+} ops_zero_request_t;
+static ops_zero_request_t zero_request;
+static uint32_t auto_rezero_enter_ms;
+
+// OPS 坐标：X 右、Y 前，单位 mm / 度。每次拨入自动，当前位置重新定义为 (0,0,0)。
+// 路线：前进 10m → 左移 4m → 后退 4m → 右移 4m
+#define ROUTE_DWELL_MS         1000U
+static const float route[][3] = {
+    {    0.0f, 10000.0f, 0.0f },   // 前进 10m
+    { -4000.0f, 10000.0f, 0.0f },  // 左移 4m
+    { -4000.0f,  0.0f, 0.0f },  // 后退 4m
+    {    0.0f,  0.0f, 0.0f },   // 右移 4m
+};
+#define ROUTE_LEN (sizeof(route) / sizeof(route[0]))
+_Static_assert(ROUTE_LEN == AUTO_ROUTE_POINT_COUNT, "route debug size mismatch");
+static uint32_t route_reached_ms;
+static uint32_t route_start_ms;
+volatile auto_route_debug_t g_auto_route;
+
+// BMI088 读数与加速度滤波
 static fp32 gyro[3], accel[3], temp;
-static float accel_x, accel_y, accel_z;                // 加速度计测量值
-static float accel_x_true, accel_y_true, accel_z_true; // 卡尔曼滤波后真实加速度
-static float accel_x_bias = 0.0f, accel_y_bias = 0.0f, accel_z_bias = 0.0f; // 加速度计零偏
+static float accel_true[3], accel_bias[3];
 
-static uint32_t previous_time_stamp = 0; // 上一拍时间戳
-static uint32_t current_time_stamp = 0;  // 当前拍时间戳
+static void route_set_target(void)
+{
+    uint8_t index = g_auto_route.route_index;
+    for (uint8_t axis = 0; axis < 3; ++axis) {
+        g_auto_route.target[axis] = route[index][axis];
+    }
+    // 切目标同时清 PID 历史，去程的积分/微分状态不会带入回程。
+    position_controller_set_target(route[index][0], route[index][1], route[index][2]);
+}
 
-// Wz 保持控制
-static float current_angle = 0.0f;       // 当前方向角度(gyro z 积分)
-static float current_angle_err = 0.0f;   // 零飘(校准期估计)
-static const float target_wz = 0.0f;     // 目标 Wz，即 0(正对方向)
+static void route_start(void)
+{
+    g_auto_route.route_index = 0;
+    g_auto_route.state = AUTO_ROUTE_MOVING;
+    route_start_ms = current_time_stamp;
+    route_set_target();
+}
+
+static void auto_mode_enter(void)
+{
+    auto_route_debug_t empty = {0};
+    g_auto_route = empty;
+    g_auto_route.state = AUTO_ROUTE_ZEROING;
+    memset(&zero_request, 0, sizeof(zero_request));
+    auto_rezero_enter_ms = current_time_stamp;
+    position_controller_reset();
+}
+
+// 返回 1 表示新反馈已确认归零；否则每 500 ms 重试一次 ACT0。
+static uint8_t ops_zero_step(const ops_position_t *pos)
+{
+    if (zero_request.sent && pos->valid &&
+        g_ops_link.frames != zero_request.sent_frame &&
+        fabsf(pos->x) <= OPS_ZERO_XY_MM && fabsf(pos->y) <= OPS_ZERO_XY_MM &&
+        fabsf(pos->angle) <= OPS_ZERO_ANGLE_DEG) {
+        return 1;
+    }
+    if (pos->valid && (!zero_request.sent ||
+        current_time_stamp - zero_request.sent_ms >= OPS_ZERO_RETRY_MS)) {
+        if (ops_reset_position() == HAL_OK) {
+            zero_request.sent = 1;
+            zero_request.sent_ms = current_time_stamp;
+            zero_request.sent_frame = g_ops_link.frames;
+        }
+    }
+    return 0;
+}
 
 // 摇杆死区：|归一化值| < 5% 视为 0，消除摇杆中位抖动
 static float apply_deadzone(float value)
@@ -73,24 +134,22 @@ static float apply_deadzone(float value)
     return (fabsf(value) < RC_DEADZONE) ? 0.0f : value;  // fabsf：单精度，避免热路径双精度提升
 }
 
-// 读取遥控四通道并归一化(/660)，各自套用死区。
+// 读取遥控四通道并归一化(/660)。
+//   运动三轴(平移/旋转)套死区；速度倍率轴(右摇杆前后)无死区，保持线性。
 // 遥控掉线(指针为 NULL)时返回 0，调用方据此跳过本拍底盘更新。
-// [修复] 原 type==2 代码缺此空指针保护，丢遥控时会崩。
 static int read_remote_input(remote_input_t *input)
 {
     if (rc_ctrl_point == NULL) {
         return 0;
     }
 
-    input->rx = apply_deadzone((float)rc_ctrl_point->rc.ch[0] / RC_CH_MAX);
-    input->ry = apply_deadzone((float)rc_ctrl_point->rc.ch[1] / RC_CH_MAX);
-    input->lx = apply_deadzone((float)rc_ctrl_point->rc.ch[2] / RC_CH_MAX);
-    input->ly = apply_deadzone((float)rc_ctrl_point->rc.ch[3] / RC_CH_MAX);
+    input->rx    = apply_deadzone((float)rc_ctrl_point->rc.ch[0] / RC_CH_MAX);
+    input->speed =            (float)rc_ctrl_point->rc.ch[1] / RC_CH_MAX;  // 无死区
+    input->lx    = apply_deadzone((float)rc_ctrl_point->rc.ch[2] / RC_CH_MAX);
+    input->ly    = apply_deadzone((float)rc_ctrl_point->rc.ch[3] / RC_CH_MAX);
 
     return 1;
 }
-
-// DM4340 执行机构(使能/控制环/发球)已抽至 application/dm_motor.c
 
 // IMU 读取（BMI088，SPI1）
 static void imu_update(void)
@@ -102,54 +161,61 @@ static void imu_update(void)
 static void remote_update(void)
 {
     rc_ctrl_point = get_remote_control_point();
-    if (rc_ctrl_point != NULL) {
-        char s = rc_ctrl_point->rc.s[0];
-        // 仅在拨杆位置发生变化时设置 mode，避免每拍重置打断状态机内部转换
-        // (原代码每拍无条件设 type，与 0->2 自动转换冲突，导致校准永远重启)
-        if (s != rc_sw_last) {
-            if (s == '\003' || s == '\000') {
-                control_mode = 3;                  // 中档/初始 失能
-            } else if (s == '\001') {
-                control_mode = 1;                  // 上拨 遥控控制
-            } else if (s == '\002') {
-                /* 陀螺仪尚未固定，暂时禁用下档的校准/自动状态机，
-                 * 避免误触后航向闭环造成底盘持续旋转。 */
-                // control_mode = 0;
-                // calib_start_stamp = current_time_stamp;
-                control_mode = 3;                  // 下拨暂按失能停车处理
-            }
-            rc_sw_last = s;
-        }
 
-        // 左拨杆 s[1] 暂不使用
-        /*
-        char c = rc_ctrl_point->rc.s[1];
-        if (c == '\001' || c == '\000') { striker_set_mode(STRIKER_IDLE); }
-        else if (c == '\003')           { striker_set_mode(STRIKER_PREPARE); }
-        else if (c == '\002')           { striker_set_mode(STRIKER_SERVE); }
-        */
+    // 遥控掉线：rc_ctrl 会停在最后一帧的值，必须主动停车
+    if (!remote_control_is_online()) {
+        rc_online_last = 0;
+        control_mode = 3;
+        if (g_auto_route.state != AUTO_ROUTE_COMPLETE &&
+            g_auto_route.state != AUTO_ROUTE_ZERO_FAILED) {
+            g_auto_route.state = AUTO_ROUTE_IDLE;
+        }
+        return;
+    }
+
+    char s = rc_ctrl_point->rc.s[0];
+    // 上电或重连：同步拨杆状态。上档直接进遥控；下档不直接进自动，需重新拨一次
+    if (!rc_online_last) {
+        rc_online_last = 1;
+        rc_sw_last = s;
+        control_mode = (s == RC_SW_UP) ? 1 : 3;
+        return;
+    }
+
+    if (s != rc_sw_last) {
+        if (s == RC_SW_UP) {
+            control_mode = 1;
+            g_auto_route.state = AUTO_ROUTE_IDLE;
+        } else if (s == RC_SW_DOWN && ops_zeroed) {
+            auto_mode_enter();
+            control_mode = 2;
+        } else {
+            control_mode = 3;
+            g_auto_route.state = AUTO_ROUTE_IDLE;
+        }
+        rc_sw_last = s;
     }
 }
 
-// mode 0：IMU 零偏校准。进入后第 1~2 秒积分 gyro z，2 秒末算零飘并转 mode 2
-static void calibration_update(void)
+// OPS 上电需要静止初始化。仅在失能时做初始归零，确认后绿闪。
+static void ops_zero_update(void)
 {
-    uint32_t elapsed = current_time_stamp - calib_start_stamp;  // 相对进入校准的时间
-
-    if (elapsed > 1000U) {        // 进入 1 秒后开始积分(等待静止稳定)
-        current_angle += gyro[2] * (current_time_stamp - previous_time_stamp);
+    if (ops_zeroed || control_mode != 3 || current_time_stamp < OPS_BOOT_WAIT_MS) {
+        return;
     }
-
-    if (elapsed > 2000U) {        // 2 秒末：取零飘、清零、转自动
-        current_angle_err = current_angle / 1000.0f;
-        current_angle = 0.0f;
-        control_mode = 2;
+    ops_position_t pos;
+    ops_copy_position(&pos);
+    if (ops_zero_step(&pos)) {
+        ops_zeroed = 1;
+        led_set_running();
     }
 }
 
 // mode 1：遥控舵轮底盘
-//   左摇杆前后 -> 前进后退(vx)    左摇杆左右 -> 左右平移(vy)
-//   右摇杆前后 -> 底盘旋转(wz)    右摇杆左右 -> 仅转舵向(其余摇杆回中时生效)
+//   左摇杆前后(ch[3]) -> 前进后退(vx)
+//   左摇杆左右(ch[2]) -> 左右平移(vy)，左推为正
+//   右摇杆左右(ch[0]) -> 底盘旋转(wz)
+//   右摇杆前后(ch[1]) -> 速度倍率，最前=200% 最后=0%，无死区线性
 static void manual_chassis_update(void)
 {
     remote_input_t input;
@@ -158,77 +224,106 @@ static void manual_chassis_update(void)
         return;
     }
 
-    if (input.ly != 0.0f || input.lx != 0.0f || input.ry != 0.0f) {
-        swerve_chassis_set_velocity(input.ly, -input.lx, input.ry);
-    } else if (input.rx != 0.0f) {
-        swerve_chassis_set_steer_only(-input.rx * STEER_ONLY_MAX_ANGLE);
+    /* 速度倍率：右摇杆前后 [-1,1] → [0,2]，摇杆回中=100%，最前=200%，最后=0% */
+    float speed_mult = input.speed + 1.0f;
+
+    swerve_chassis_set_drive_scale(speed_mult);
+    swerve_chassis_set_velocity(input.ly, -input.lx, input.rx);
+}
+
+// 连续在到达范围内停留 2 秒后记录到达位姿，再换目标；偏离或丢帧重新计时。
+static void route_update(const ops_position_t *pos)
+{
+    if (!position_controller_reached()) {
+        g_auto_route.state = AUTO_ROUTE_MOVING;
+        return;
+    }
+    if (g_auto_route.state != AUTO_ROUTE_DWELL) {
+        route_reached_ms = current_time_stamp;
+        g_auto_route.state = AUTO_ROUTE_DWELL;
+    }
+    if (current_time_stamp - route_reached_ms < ROUTE_DWELL_MS) {
+        return;
+    }
+
+    uint8_t index = g_auto_route.route_index;
+    g_auto_route.arrival[index][0] = pos->x;
+    g_auto_route.arrival[index][1] = pos->y;
+    g_auto_route.arrival[index][2] = pos->angle;
+    g_auto_route.arrival_ms[index] = current_time_stamp - route_start_ms;
+    g_auto_route.route_index++;
+    if (g_auto_route.route_index < ROUTE_LEN) {
+        route_set_target();
+        g_auto_route.state = AUTO_ROUTE_MOVING;
     } else {
-        swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
+        g_auto_route.state = AUTO_ROUTE_COMPLETE;
     }
 }
 
-// mode 2：自动追球 + 遥控融合（Wz 回正补偿）
 static void auto_chassis_update(void)
 {
-    remote_input_t input;
+    ops_position_t pos;
+    ops_copy_position(&pos);
 
-    if (read_remote_input(&input)) {
-        float dt = (float)(current_time_stamp - previous_time_stamp);
-        int32_t host_x = uart_x;   // 上位机下发坐标(前后)
-        int32_t host_y = uart_y;   // 上位机下发坐标(左右)
-
-        // Wz 回正控制：积分当前角(扣除零飘)，PID 把方向拉回 0
-        current_angle += (gyro[2] * dt) - (dt * current_angle_err);
-        float wz_compensation = pid_calc(&wz_pid, target_wz, current_angle);
-
-        // 上位机坐标 + 遥控融合
-        float vx = -((float)host_x / HOST_COORD_SCALE) + input.ly * REMOTE_AUTO_GAIN;
-        float vy = -input.lx * REMOTE_AUTO_GAIN + wz_compensation;
-        float wz = -((float)host_y / HOST_COORD_SCALE) + input.ry * REMOTE_AUTO_GAIN;
-
-        swerve_chassis_set_velocity(vx, vy, wz);
+    if (g_auto_route.state == AUTO_ROUTE_ZEROING) {
+        swerve_chassis_stop();
+        if (ops_zero_step(&pos)) {
+            route_start();
+        } else if (current_time_stamp - auto_rezero_enter_ms >= AUTO_REZERO_TIMEOUT_MS) {
+            // 不能确认 (0,0,0) 就结束本次尝试；重新拨入自动可重试。
+            g_auto_route.state = AUTO_ROUTE_ZERO_FAILED;
+            control_mode = 3;
+        }
+        return;
     }
+    if (g_auto_route.state == AUTO_ROUTE_COMPLETE) {
+        // 本轮结束后锁定停车，直到重新拨入自动，不再因位置漂移起步。
+        swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
+        return;
+    }
+    if (!pos.valid) {
+        swerve_chassis_stop();
+        position_controller_reset();
+        g_auto_route.state = AUTO_ROUTE_MOVING;
+        return;
+    }
+
+    float vx, vy, wz;
+    position_controller_update(pos.x, pos.y, pos.angle, &vx, &vy, &wz);
+    route_update(&pos);
+    swerve_chassis_set_velocity(vx, vy, wz);
 }
 
-// 状态机：按 control_mode 分发，结果经 chassis_set_velocity 写入底盘目标
+// 状态机：按 control_mode 分发底盘目标
 static void state_machine_update(void)
 {
-    if (control_mode == 0) {
-        calibration_update();      // 校准
-    }
-
     if (control_mode == 1) {
         manual_chassis_update();   // 遥控
-    }
-
-    if (control_mode == 2) {
-        auto_chassis_update();     // 自动
-    }
-
-    if (control_mode == 3) {
-        swerve_chassis_stop();            // 失能
+    } else if (control_mode == 2) {
+        auto_chassis_update();     // 自动导航
+    } else {
+        swerve_chassis_home();     // 失能：舵向回零，等下次使能
     }
 }
 
-// 加速度计卡尔曼滤波(逐轴独立，详见 imu_filter.c)
-static void imu_kalman_update(void)
+// 调试数据保存在内存中，USART1 专用于 OPS，不在此端口发送文本。
+static void debug_update(void)
 {
-    accel_x = accel[0];
-    accel_y = accel[1];
-    accel_z = accel[2];
-
-    kalman_filter_accel(accel_x, &accel_x_true, &accel_x_bias, 0);
-    kalman_filter_accel(accel_y, &accel_y_true, &accel_y_bias, 1);
-    kalman_filter_accel(accel_z, &accel_z_true, &accel_z_bias, 2);
-}
-
-// 遥测发送（频率由 robot_control_tick 分频控制，已移出控制热路径）
-static void telemetry_update(void)
-{
-    /* 暂时简化遥测，只发送基本状态 */
-    snprintf(telemetry_buffer, sizeof(telemetry_buffer),
-             "SWERVE,mode=%d\r\n", control_mode);
-    uart_queue_send(telemetry_buffer, strlen(telemetry_buffer));
+    ops_position_t pos;
+    ops_copy_position(&pos);
+    g_auto_route.mode = (uint8_t)control_mode;
+    g_auto_route.ops_ready = ops_zeroed;
+    g_auto_route.position_valid = pos.valid;
+    g_auto_route.position[0] = pos.x;
+    g_auto_route.position[1] = pos.y;
+    g_auto_route.position[2] = pos.angle;
+    for (uint8_t axis = 0; axis < 3; ++axis) {
+        g_auto_route.error[axis] = g_auto_route.target[axis] - g_auto_route.position[axis];
+    }
+    float angle_error = fmodf(g_auto_route.error[2], 360.0f);
+    if (angle_error > 180.0f) angle_error -= 360.0f;
+    if (angle_error < -180.0f) angle_error += 360.0f;
+    g_auto_route.error[2] = angle_error;
 }
 
 // 后台任务：LED 状态指示 + UART 发送队列
@@ -244,11 +339,8 @@ static void housekeeping(void)
 // 应用层初始化：通信、传感器、CAN、遥控、各路 PID
 void robot_control_init(void)
 {
-    host_comm_init();                   // 启动上位机 UART(USART1 单字节接收)
-
     // 时间刻初始化
     current_time_stamp = HAL_GetTick();
-    previous_time_stamp = current_time_stamp;
 
     led_init();                         // LED 初始化(熄灭)
     led_set_init();                     // 初始化态
@@ -264,15 +356,15 @@ void robot_control_init(void)
     remote_control_init();              // 遥控器初始化(USART3 DMA + 空闲中断)
 
     swerve_chassis_init();              // 舵轮底盘初始化
-    // striker_init();                  // 击球臂暂时不用
+    ops_positioning_init();             // OPS 码盘初始化
+    position_controller_init();         // 位置控制器初始化
 
-    pid_init(&wz_pid, 1.5f, 0.00f, 0.0f, 500.0f, 660.0f);       // Wz 正对方向 PID
 }
 
-// 初始化完成，转正常运行态(LED 绿色闪烁)
+// 初始化完成。LED 保持蓝色，OPS 归零完成后由 ops_zero_update 转绿闪
 void robot_control_start(void)
 {
-    led_set_running();
+    led_set_init();
 }
 
 /* ============================================================================
@@ -281,20 +373,23 @@ void robot_control_start(void)
  * ==========================================================================*/
 void robot_control_tick(uint32_t tick_ms)
 {
-    previous_time_stamp = current_time_stamp;
     current_time_stamp = tick_ms;
 
-    /* ---- 1kHz：完整控制链(与重构前等价，dt 恒 1ms) ---- */
-    // striker_update(current_time_stamp); // 击球臂暂不使用
+    ops_positioning_poll();
+
+    /* ---- 1kHz 控制链 ---- */
     imu_update();             // BMI088 读取
     remote_update();          // 遥控器 + 模式选择
+    ops_zero_update();        // 失能期间完成初始归零
     state_machine_update();   // 状态机 + 舵轮解算
     swerve_chassis_update();  // 舵轮底盘更新
-    imu_kalman_update();      // 加速度卡尔曼
+    for (uint8_t axis = 0; axis < 3; ++axis) {
+        kalman_filter_accel(accel[axis], &accel_true[axis], &accel_bias[axis], axis);
+    }
 
     /* ---- 低频任务：模运算分频 + 相位错开(避开 ==0 拥挤) ---- */
-    if (tick_ms % TELEM_PERIOD_MS == 7U) {   // 50Hz 遥测
-        telemetry_update();
+    if (tick_ms % DEBUG_PERIOD_MS == 7U) {   // 50Hz 调试快照
+        debug_update();
     }
 
     sched_tick(tick_ms);      // 扫描到期的延时事件(击球时序等)

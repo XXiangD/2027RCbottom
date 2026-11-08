@@ -5,6 +5,7 @@
   ******************************************************************************
   */
 #include "host_comm.h"
+#include "ops_positioning.h"
 #include "main.h"
 #include "usart.h"   /* huart1 */
 #include <string.h>
@@ -14,6 +15,7 @@
 volatile int32_t uart_x = 0;   // 前后
 volatile int32_t uart_y = 0;   // 左右
 
+#if !OPS_UART1_ENABLED
 /* ===== 发送队列 ===== */
 #define UART_QUEUE_SIZE 32
 typedef struct {
@@ -33,7 +35,8 @@ static uint16_t line_pos = 0;
 
 void host_comm_init(void)
 {
-    HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
+    /* UART1 现由 OPS 码盘占用(DMA接收),上位机指令接收暂时禁用 */
+    // HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
 }
 
 void uart_queue_send(const char *data, uint16_t length)
@@ -97,3 +100,14 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
         HAL_UART_Receive_IT(&huart1, &rx_byte, 1);  // 重新启动单字节接收
     }
 }
+
+#else
+/* UART1 is wired to OPS. Suppress host logs and its competing RX callback. */
+void host_comm_init(void) {}
+void uart_queue_send(const char *data, uint16_t length)
+{
+    (void)data;
+    (void)length;
+}
+void process_uart_queue(void) {}
+#endif

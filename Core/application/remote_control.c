@@ -47,6 +47,9 @@ RC_ctrl_t rc_ctrl;
 //接收原始数据，为18个字节，给了36个字节长度，防止DMA传输越界
 static uint8_t sbus_rx_buf[2][SBUS_RX_BUF_NUM];
 
+#define RC_OFFLINE_TIMEOUT_MS 100U
+static volatile uint32_t rc_last_frame_ms = 0;   // 最近一次解析出完整帧的时刻
+
 /**
   * @brief          remote control init
   * @param[in]      none
@@ -191,4 +194,12 @@ static void sbus_to_rc(volatile const uint8_t *sbus_buf, RC_ctrl_t *rc_ctrl)
     rc_ctrl->rc.ch[2] -= RC_CH_VALUE_OFFSET;
     rc_ctrl->rc.ch[3] -= RC_CH_VALUE_OFFSET;
     rc_ctrl->rc.ch[4] -= RC_CH_VALUE_OFFSET;
+    rc_last_frame_ms = HAL_GetTick();
+}
+
+/* DR16 约 14 ms 一帧；关遥控或接收机断开后帧停止，rc_ctrl 会停在最后的值 */
+uint8_t remote_control_is_online(void)
+{
+    return rc_last_frame_ms != 0U &&
+           HAL_GetTick() - rc_last_frame_ms <= RC_OFFLINE_TIMEOUT_MS;
 }

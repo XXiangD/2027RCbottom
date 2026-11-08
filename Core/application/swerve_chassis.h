@@ -28,6 +28,12 @@ void swerve_chassis_set_steer_only(float angle);
 /* 所有模组失能(输出 0) */
 void swerve_chassis_stop(void);
 
+/* 舵向回零、驱动停：上电及失能期间调用，把轮子拉回正前方 */
+void swerve_chassis_home(void);
+
+/* 设置驱动速度倍率，范围 [0, 2]，默认 1.0；0 完全停车，2 满量程翻倍 */
+void swerve_chassis_set_drive_scale(float scale);
+
 /* 每控制拍调用：各模组 PID + CAN1/CAN2 下发 */
 void swerve_chassis_update(void);
 

@@ -1,0 +1,99 @@
+# GDB诊断配置
+
+target extended-remote localhost:3333
+file build/LED.elf
+set print pretty on
+set pagination off
+
+define ops_diagnose
+    printf "\n╔══════════════════════════════════════════════════════════╗\n"
+    printf "║              OPS 通信诊断                                ║\n"
+    printf "╚══════════════════════════════════════════════════════════╝\n\n"
+
+    printf "【接收状态】\n"
+    printf "  RX Bytes: %u\n", g_ops_link.rx_bytes
+    printf "  Total Frames: %u\n", g_ops_link.frames
+    printf "  Bad Tail: %u (帧尾校验失败)\n", g_ops_link.bad_tail
+    printf "  Nonfinite Frames: %u (非法浮点数)\n", g_ops_link.nonfinite_frames
+    printf "\n"
+
+    printf "【UART错误】\n"
+    printf "  Total Errors: %u\n", g_ops_link.uart_errors
+    printf "  Last Error Code: 0x%x\n", g_ops_link.last_uart_error
+    printf "  RX Rearm Errors: %u\n", g_ops_link.rx_rearm_errors
+
+    set $err = g_ops_link.last_uart_error
+    printf "\n  错误码解析:\n"
+    if ($err & 0x01)
+        printf "    ✗ PE (0x01) - Parity Error 校验错误\n"
+    end
+    if ($err & 0x02)
+        printf "    ✗ NE (0x02) - Noise Error 噪声错误\n"
+    end
+    if ($err & 0x04)
+        printf "    ✗ FE (0x04) - Frame Error 帧错误\n"
+    end
+    if ($err & 0x08)
+        printf "    ✗ ORE (0x08) - Overrun Error 过载错误\n"
+    end
+    if $err == 0
+        printf "    (当前无错误标志)\n"
+    end
+
+    printf "\n【UART寄存器状态】\n"
+    set $usart1_sr = *(unsigned int*)0x40011000
+    printf "  USART1->SR: 0x%08x\n", $usart1_sr
+    if ($usart1_sr & 0x0020)
+        printf "    ✓ RXNE - 接收数据寄存器非空\n"
+    end
+    if ($usart1_sr & 0x0080)
+        printf "    ✓ TXE - 发送数据寄存器空\n"
+    end
+    if ($usart1_sr & 0x0001)
+        printf "    ✗ PE - 校验错误\n"
+    end
+    if ($usart1_sr & 0x0002)
+        printf "    ✗ FE - 帧错误\n"
+    end
+    if ($usart1_sr & 0x0004)
+        printf "    ✗ NE - 噪声错误\n"
+    end
+    if ($usart1_sr & 0x0008)
+        printf "    ✗ ORE - 过载错误\n"
+    end
+
+    printf "\n【波特率计算】\n"
+    set $brr = *(unsigned int*)0x40011008
+    printf "  USART1->BRR: 0x%04x (%u)\n", $brr, $brr
+    set $mantissa = ($brr >> 4)
+    set $fraction = ($brr & 0x0F)
+    printf "  Mantissa: %u, Fraction: %u\n", $mantissa, $fraction
+    printf "  理论波特率: %u (假设APB2=84MHz)\n", 84000000 / $brr
+    printf "  配置波特率: 115200\n"
+
+    printf "\n【帧缓冲区状态】\n"
+    printf "  帧缓冲使用: frame_used (无法直接访问静态变量)\n"
+    printf "  最后接收字节: 0x%02x\n", rx_byte
+
+    printf "\n【诊断建议】\n"
+    if g_ops_link.uart_errors > 1000
+        printf "  ⚠️  大量UART错误，可能原因:\n"
+        printf "     1. 波特率不匹配 (检查OPS是否115200)\n"
+        printf "     2. 硬件连接问题 (检查TX/RX是否交叉)\n"
+        printf "     3. 信号质量差 (检查接线长度/干扰)\n"
+    end
+    if g_ops_link.rx_bytes > 1000 && g_ops_link.frames == 0
+        printf "  ⚠️  接收大量数据但无完整帧:\n"
+        printf "     - 数据格式不匹配\n"
+        printf "     - OPS型号/固件版本不对\n"
+        printf "     - 帧同步失败\n"
+    end
+    if g_ops_link.bad_tail > 0
+        printf "  ⚠️  帧尾校验失败: 收到部分正确数据但帧尾不对\n"
+    end
+
+    printf "\n"
+end
+
+printf "\n诊断模式已加载\n"
+printf "输入 'ops_diagnose' 查看详细诊断\n\n"

@@ -3,6 +3,7 @@
   * @file    host_comm.h
   * @brief   上位机 UART 通信 (USART1, 115200)
   *
+  *   UART1 被 OPS 占用时以下接口为空操作，不发送上位机文本。
   *   发送: DMA + 软件队列 (uart_queue_send / process_uart_queue)
   *   接收: 单字节中断, 解析 "{y},{x}\n" 协议 -> uart_y / uart_x
   ******************************************************************************

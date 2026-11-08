@@ -29,6 +29,9 @@
 /* USER CODE BEGIN Includes */
 // 自定义头文件
 #include "scheduler.h"   // 1kHz 时基 + 延时事件调度
+#if OPS_COMM_TEST_ONLY
+#include "ops_comm_test.h"    // test/ 下的 OPS 台架测试
+#endif
 #include "../application/robot_control.h"  // 应用控制链
 
 
@@ -96,6 +99,9 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+#if OPS_COMM_TEST_ONLY
+  MX_USART1_UART_Init();
+#else
   MX_DMA_Init();
   MX_CAN1_Init();
   MX_USART1_UART_Init();
@@ -103,10 +109,16 @@ int main(void)
   MX_CAN2_Init();
   MX_SPI1_Init();
   MX_TIM10_Init();
+#endif
   /* USER CODE BEGIN 2 */
+#if OPS_COMM_TEST_ONLY
+    ops_comm_test_init();
+    timebase_init();
+#else
     robot_control_init();    // 应用层初始化：通信、传感器、CAN、遥控、PID
     timebase_init();         // 启动 TIM6@1kHz 时基 + DWT 微秒计时
     robot_control_start();   // 初始化完成，转正常运行态
+#endif
 
   /* USER CODE END 2 */
 
@@ -119,7 +131,11 @@ int main(void)
       if (g_tick_flag)
       {
           g_tick_flag = 0;
+#if OPS_COMM_TEST_ONLY
+          ops_comm_test_tick();
+#else
           robot_control_tick(g_tick);
+#endif
       }
 
     /* USER CODE END WHILE */
