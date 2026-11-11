@@ -17,13 +17,15 @@ extern "C" {
 #include <stdint.h>
 
 void swerve_chassis_init(void);
+void swerve_chassis_set_auto_protection(uint8_t enabled, uint32_t now_ms);
+uint8_t swerve_chassis_feedback_ready(uint32_t now_ms);
+uint8_t swerve_chassis_drive_limited(void);
+/* Zero drive speed, point modules along body-frame translation; 1 = aligned. */
+uint8_t swerve_chassis_prepare_translation(float vx, float vy);
 
 /* 底盘速度(归一化 [-1, 1])：vx 前后，vy 左右(左正)，wz 旋转(逆时针正)。
  * 全为 0 时舵向保持当前角度、轮速为 0。 */
 void swerve_chassis_set_velocity(float vx, float vy, float wz);
-
-/* 只转舵向、不驱动轮子：angle 为目标舵向角(rad) */
-void swerve_chassis_set_steer_only(float angle);
 
 /* 所有模组失能(输出 0) */
 void swerve_chassis_stop(void);

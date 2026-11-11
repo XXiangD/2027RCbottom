@@ -1,16 +1,15 @@
 #ifndef STRUCT_TYPEDEF_H
 #define STRUCT_TYPEDEF_H
 
+/* fp32 / fp64 是 DJI 框架遗留的类型别名，仅旧代码在用；新代码请直接用 float / double。 */
 
 typedef signed char int8_t;
 typedef signed short int int16_t;
-//typedef signed int int32_t;
 typedef signed long long int64_t;
 
 /* exact-width unsigned integer types */
 typedef unsigned char uint8_t;
 typedef unsigned short int uint16_t;
-//typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
 typedef unsigned char bool_t;
 typedef float fp32;

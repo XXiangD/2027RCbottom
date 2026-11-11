@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 #define CHASSIS_CAN hcan1
-#define GIMBAL_CAN hcan2
+#define STEER_CAN hcan2
 
 /* DM4340 motor parameters */
 #define DM4340_P_MIN -12.5f // 位置最小值
@@ -36,8 +36,8 @@
 #define DM4340_KP_MAX 500.0f  // Kp最大值
 #define DM4340_KD_MIN 0.0f    // Kd最小值
 #define DM4340_KD_MAX 5.0f    // Kd最大值
-#define DM4340_T_MIN -10.0f   // 转矩最大值
-#define DM4340_T_MAX 10.0f    // 转矩最小值
+#define DM4340_T_MIN -10.0f   // 转矩最小值
+#define DM4340_T_MAX 10.0f    // 转矩最大值
 
 /* Math constants */
 #define PI 3.141592653589793f
@@ -52,15 +52,15 @@ typedef enum
     CAN_3508_M3_ID = 0x203,
     CAN_3508_M4_ID = 0x204,
 
-    CAN_YAW_MOTOR_ID = 0x205,
-    CAN_PIT_MOTOR_ID = 0x206,
-    CAN_TRIGGER_MOTOR_ID = 0x207,
-    CAN_GIMBAL_ALL_ID = 0x1FF,
+    CAN_STEER_M1_ID = 0x205,
+    CAN_STEER_M2_ID = 0x206,
+    CAN_STEER_M3_ID = 0x207,
+    CAN_STEER_ALL_ID = 0x1FF,
 
     /* DM4340 motor IDs */
-    DM4340_M1_MATER  = 0x01,
-    DM4340_M2_MATER  = 0x02,
-    DM4340_M3_MATER  = 0x03,
+    DM4340_M1_MASTER  = 0x01,
+    DM4340_M2_MASTER  = 0x02,
+    DM4340_M3_MASTER  = 0x03,
     DM4340_M1 = 0x11,
     DM4340_M2 = 0x12,
     DM4340_M3 = 0x13,
@@ -70,33 +70,26 @@ typedef enum
 //rm motor data
 typedef struct
 {
-    uint16_t ecd;           //转子机械角度
-    int16_t speed_rpm;      //转子转速
-    int16_t given_current;  //实际转矩电流
-    uint8_t temperate;      //电机温度
-    int16_t last_ecd;       //上次转子机械角度
-    float    real_angle;    //转子角度(度, ecd/8192*360)，供多圈累加
-    uint32_t rx_cnt;        //收到的反馈帧计数，0 表示电机从未在线
+    uint16_t ecd;           /* 转子机械角度(0-8191) */
+    int16_t speed_rpm;      /* 转子转速 */
+    int16_t given_current;  /* 实际转矩电流 */
+    uint8_t temperate;      /* 电机温度 */
+    int16_t last_ecd;       /* 上次转子机械角度 */
+    float    real_angle;    /* 转子角度(度, ecd/8192×360)，供多圈累加 */
+    uint32_t last_rx_ms;    /* HAL tick for freshness checks */
+    uint32_t rx_cnt;        /* 收到的反馈帧计数，0 表示电机从未在线 */
 } motor_measure_t;
 
 
 /**
-  * @brief          send control current of motor (0x205, 0x206, 0x207, 0x208)
-  * @param[in]      yaw: (0x205) 6020 motor control current, range [-30000,30000]
-  * @param[in]      pitch: (0x206) 6020 motor control current, range [-30000,30000]
-  * @param[in]      shoot: (0x207) 2006 motor control current, range [-10000,10000]
-  * @param[in]      rev: (0x208) reserve motor control current
+  * @brief          GM6020 转向电机 CAN2 0x1FF
+  * @param[in]      m1: (0x205) GM6020 转向电机控制电流, 范围 [-30000,30000]
+  * @param[in]      m2: (0x206) GM6020 转向电机控制电流, 范围 [-30000,30000]
+  * @param[in]      m3: (0x207) GM6020 转向电机控制电流, 范围 [-30000,30000]
+  * @param[in]      m4: (0x208) GM6020 转向电机控制电流
   * @retval         none
   */
-/**
-  * @brief          发送电机控制电流(0x205,0x206,0x207,0x208)
-  * @param[in]      yaw: (0x205) 6020电机控制电流, 范围 [-30000,30000]
-  * @param[in]      pitch: (0x206) 6020电机控制电流, 范围 [-30000,30000]
-  * @param[in]      shoot: (0x207) 2006电机控制电流, 范围 [-10000,10000]
-  * @param[in]      rev: (0x208) 保留，电机控制电流
-  * @retval         none
-  */
-extern void CAN_cmd_gimbal(int16_t yaw, int16_t pitch, int16_t shoot, int16_t rev);
+extern void CAN_cmd_steer(int16_t m1, int16_t m2, int16_t m3, int16_t m4);
 
 /**
   * @brief          send CAN packet of ID 0x700, it will set chassis motor 3508 to quick ID setting
@@ -127,43 +120,26 @@ extern void CAN_cmd_chassis_reset_ID(void);
   * @retval         none
   */
 extern void CAN_cmd_chassis(int16_t motor1, int16_t motor2, int16_t motor3, int16_t motor4);
-extern void CAN_cmd_chassis1(int16_t motor1, int16_t motor2);
-extern void CAN_cmd_chassis2(int16_t motor3, int16_t motor4);
 /**
-  * @brief          return the yaw 6020 motor data point
-  * @param[in]      none
-  * @retval         motor data point
-  */
-/**
-  * @brief          返回yaw 6020电机数据指针
+  * @brief          返回模组1 GM6020 转向电机数据指针
   * @param[in]      none
   * @retval         电机数据指针
   */
-extern const motor_measure_t *get_yaw_gimbal_motor_measure_point(void);
+extern const motor_measure_t *get_steer_m1_motor_measure_point(void);
 
 /**
-  * @brief          return the pitch 6020 motor data point
-  * @param[in]      none
-  * @retval         motor data point
-  */
-/**
-  * @brief          返回pitch 6020电机数据指针
+  * @brief          返回模组2 GM6020 转向电机数据指针
   * @param[in]      none
   * @retval         电机数据指针
   */
-extern const motor_measure_t *get_pitch_gimbal_motor_measure_point(void);
+extern const motor_measure_t *get_steer_m2_motor_measure_point(void);
 
 /**
-  * @brief          return the trigger 2006 motor data point
-  * @param[in]      none
-  * @retval         motor data point
-  */
-/**
-  * @brief          返回拨弹电机 2006电机数据指针
+  * @brief          返回模组3 GM6020 转向电机数据指针
   * @param[in]      none
   * @retval         电机数据指针
   */
-extern const motor_measure_t *get_trigger_motor_measure_point(void);
+extern const motor_measure_t *get_steer_m3_motor_measure_point(void);
 
 /**
   * @brief          return the chassis 3508 motor data point
@@ -177,108 +153,21 @@ extern const motor_measure_t *get_trigger_motor_measure_point(void);
   */
 extern const motor_measure_t *get_chassis_motor_measure_point(uint8_t i);
 
-/**
-  * @brief          return the swerve steer motor (GM6020) data point
-  * @param[in]      i: motor number,range [0,3] for modules 1-4
-  * @retval         motor data point
-  */
-/**
-  * @brief          返回舵轮转向电机(GM6020)数据指针
-  * @param[in]      i: 电机编号,范围[0,3]对应模组1-4
-  * @retval         电机数据指针
-  */
+/* GM6020 转向电机数据指针（模组1-3）*/
+extern const motor_measure_t *get_steer_m1_motor_measure_point(void);
+extern const motor_measure_t *get_steer_m2_motor_measure_point(void);
+extern const motor_measure_t *get_steer_m3_motor_measure_point(void);
 extern const motor_measure_t *get_swerve_steer_motor_measure_point(uint8_t i);
 
+/* DM4340 相关声明已移至 dm4340_control.h */
+#include "dm4340_control.h"
 
-/* ===== CAN2 上的 3 个 M3508：0=击球臂A(0x201) 1=击球臂B(0x202) 2=抛球蓄力(0x203) ===== */
-/* 向 CAN2 下发 3 路电流(0x200 广播帧)。击球臂双电机反相由调用方传 (+I,-I)。 */
-extern void CAN_cmd_can2(int16_t motor1, int16_t motor2, int16_t motor3);
-/* 返回 CAN2 上第 i 个 M3508 反馈数据指针 (i∈[0,2]) */
-extern const motor_measure_t *get_can2_motor_measure_point(uint8_t i);
-
-/* DM4340电机数据结构 (从vb_3wheel迁移) */
-typedef struct 
-{
-    int id;                // 帧ID
-    int state;             // 状态
-
-    float f_kp;            // 位置环增益
-    float f_p;             // 位置环偏差
-    float f_kd;            // 速度环增益
-    float f_v;            // 速度环偏差
-    float f_t;            // 转矩
-
-    int p_int;
-    int v_int;
-    int t_int;
-    int kp_int;
-    int kd_int;
-    float esc_back_position; // 返回的位置
-    float esc_back_speed;    // 反馈速度
-    float esc_back_current;  // 反馈电流/扭矩
-    float esc_back_angle;    // 反馈角度
-    float Kp;
-    float Kd;
-    float Tmos;
-    float Tcoil;
-
-    float esc_back_position_last; // 上一次返回的位置
-    int64_t circle_num;           // 旋转圈数
-    float serial_position;        // 总码盘值
-    float serial_angle;           // 总角度
-    float serial_angle_last;      // 上一次的总角度
-    float real_angle;             // 上电零点第一次反馈位置esc_back_position
-
-    float target_speed; // 目标速度
-    float set_speed;    // 设置速度
-    double target_position; // 目标位置
-    float target_angle;     // 目标角度
-    int target_state;
-
-    float out_current; // 输出电流
-} s_motor_data_t;
-
-// 达妙电机控制函数
-
-/**
-  * @brief          control motor enable/disable with specified CAN ID and mode offset
-  * @param[in]      can_id: motor CAN ID
-  * @param[in]      mode_offset: mode offset ID (0x00, 0x100, 0x200, 0x300)
-  * @param[in]      enable: True to enable, False to disable
-  * @retval         none
-  */
-/**
-  * @brief          控制电机使能/失能
-  * @param[in]      can_id: 电机CAN ID
-  * @param[in]      mode_offset: 模式偏移ID (0x00, 0x100, 0x200, 0x300)
-  * @param[in]      enable: True为使能，False为失能
-  * @retval         none
-  */
+/* DM4340 低层收发接口（仍在 CAN_receive.c 中实现）*/
 extern void CAN_cmd_motor_control(uint16_t can_id, uint16_t mode_offset, bool enable);
 extern void CAN_cmd_motor_set_zero(uint16_t can_id);
-/**
-  * @brief          control motor position and velocity in position-velocity mode
-  * @param[in]      can_id: motor CAN ID
-  * @param[in]      pos: target position (float, little-endian)
-  * @param[in]      vel: target velocity (float, little-endian)
-  * @retval         none
-  */
-/**
-  * @brief          位置速度模式控制电机
-  * @param[in]      can_id: 电机CAN ID
-  * @param[in]      pos: 目标位置(浮点数，小端序)
-  * @param[in]      vel: 目标速度(浮点数，小端序)
-  * @retval         none
-  */
-extern void CAN_cmd_motor_pos_vel_control( float pos, float vel);
-
-/* DM4340 motor control functions */
 extern void MD4340_motor_PID_Control(uint32_t id, float torq);
-extern s_motor_data_t DM4340_Date[3]; // DM4340电机数据数组声明
-extern void MD_CanReceive(s_motor_data_t *motor, uint8_t RxDate[8]);
+extern float uint_to_float(int x_int, float x_min, float x_max, int bits);
 
-/* 封装的DM4340控制接口 */
-void DM4340_Control_Init(uint8_t motor_id);  // 初始化PID参数
 void DM4340_Set_Target_Angle(uint8_t motor_id, float angle); // 设置目标角度
 void DM4340_Control_Loop(uint8_t motor_id);  // 执行控制循环
 

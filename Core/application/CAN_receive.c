@@ -18,6 +18,7 @@
   */
 
 #include "CAN_receive.h"
+#include "dm4340_control.h"
 #include "main.h"
 #include <string.h>
 #include <math.h>
@@ -31,17 +32,8 @@ static float constrain(float value, float min, float max)
     return value;
 }
 
-// 帧率统计结构体
-typedef struct {
-    uint32_t DM4340_M1;
-    uint32_t DM4340_M2;
-    uint32_t DM4340_M3;
-} FPS_t;
-
-static FPS_t FPS = {0};
-
 /* 无符号整型转浮点型 */
-static float uint_to_float(int x_int, float x_min, float x_max, int bits)
+float uint_to_float(int x_int, float x_min, float x_max, int bits)
 {
     float span = x_max - x_min;
     float offset = x_min;
@@ -73,10 +65,11 @@ extern CAN_HandleTypeDef hcan2;
     {                                                                   \
         (ptr)->last_ecd = (ptr)->ecd;                                   \
         (ptr)->ecd = (uint16_t)((data)[0] << 8 | (data)[1]);            \
-        (ptr)->real_angle = (ptr)->ecd / 8192.0f * 360.0f;             \
         (ptr)->speed_rpm = (uint16_t)((data)[2] << 8 | (data)[3]);      \
         (ptr)->given_current = (uint16_t)((data)[4] << 8 | (data)[5]);  \
         (ptr)->temperate = (data)[6];                                   \
+        (ptr)->real_angle = (ptr)->ecd / 8192.0f * 360.0f;             \
+        (ptr)->last_rx_ms = HAL_GetTick();                              \
         (ptr)->rx_cnt++;                                                \
     }
 // 电机反馈状态结构体
@@ -92,13 +85,13 @@ typedef struct {
 static motor_feedback_state_t motor_feedback_states[3] = {0};
 
 /*
-motor data,  0:chassis motor1 3508;1:chassis motor3 3508;2:chassis motor3 3508;3:chassis motor4 3508;
-4:yaw gimbal motor 6020;5:pitch gimbal motor 6020;6:trigger motor 2006;
-电机数据, 0:底盘电机1 3508电机,  1:底盘电机2 3508电机,2:底盘电机3 3508电机,3:底盘电机4 3508电机;
-4:yaw云台电机 6020电机; 5:pitch云台电机 6020电机; 6:拨弹电机 2006电机*/
-static motor_measure_t motor_chassis[8];  // 0-3: CAN1 M3508, 4-7: CAN2 GM6020(0x205-0x208)
-static motor_measure_t motor_can2[3];   // CAN2 上的 3508：0/1=击球臂(0x201/0x202)，2=抛球蓄力(0x203)
-s_motor_data_t DM4340_Date[3]; // DM4340电机数据数组，支持3个电机
+motor data,  0:chassis motor1 3508;1:chassis motor2 3508;2:chassis motor3 3508;3:chassis motor4 3508;
+4-7: 模组1-4 GM6020 转向电机
+电机数据, 0:底盘电机1 3508电机,  1:底盘电机2 3508电机, 2:底盘电机3 3508电机, 3:底盘电机4 3508电机;
+4-7: 模组1-4 GM6020 转向电机 */
+static motor_measure_t motor_chassis[8];  /* [0-3]: CAN1 M3508 驱动轮，[4-7]: CAN2 GM6020 转向模组1-4 */
+/* CAN2 上的额外电机（击球臂/蓄力等，当前版本未使用） */
+static motor_measure_t motor_can2[4];
 
 static CAN_TxHeaderTypeDef  gimbal_tx_message;
 static uint8_t              gimbal_can_send_data[8];
@@ -121,61 +114,78 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     uint8_t rx_data_can1[8];
     uint8_t rx_data_can2[8];
 
-    // CAN1接收数据处理
+    // CAN1接收数据处理：M3508 驱动轮 (0x201-0x204)
     if (hcan->Instance == CAN1){
-      HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &rx_header_can1, rx_data_can1); // 从FIFO中接收消息至rx_header_can1
+      HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &rx_header_can1, rx_data_can1);
 
       switch (rx_header_can1.StdId)
       {
           case CAN_3508_M1_ID:
           case CAN_3508_M2_ID:
           case CAN_3508_M3_ID:
-          case CAN_3508_M4_ID:      // CAN1 只挂 M3508，0x205+ 留给 CAN2 的 GM6020
+          case CAN_3508_M4_ID:
           {
               static uint8_t i = 0;
-              //get motor id
               i = rx_header_can1.StdId - CAN_3508_M1_ID;
               get_motor_measure(&motor_chassis[i], rx_data_can1);
               break;
           }
           default:
-          {
               break;
-          }
       }
     }
-    
+
     ////////CAN2接收数据处理//////////
     if (hcan->Instance == CAN2)
     {
-        HAL_CAN_GetRxMessage(&hcan2, CAN_RX_FIFO0, &rx_header_can2, rx_data_can2); // 从FIFO中接收消息至rx_header_can2
-
-
-        // 舵轮底盘: GM6020转向电机 0x205-0x208 (对应模组1-4)
-        // 保存到motor_chassis[4-7]，与原云台电机位置复用
+        HAL_CAN_GetRxMessage(&hcan2, CAN_RX_FIFO0, &rx_header_can2, rx_data_can2);
         switch (rx_header_can2.StdId)
         {
-            case CAN_YAW_MOTOR_ID:      // 0x205 模组1转向
-            case CAN_PIT_MOTOR_ID:      // 0x206 模组2转向
-            case CAN_TRIGGER_MOTOR_ID:  // 0x207 模组3转向
-            case 0x208:                 // 0x208 模组4转向
-            {
-                uint8_t idx = rx_header_can2.StdId - CAN_YAW_MOTOR_ID + 4;  // 4..7
-                get_motor_measure(&motor_chassis[idx], rx_data_can2);
-                break;
-            }
 
-            // 保留原CAN2 M3508支持(如果需要)
-            case CAN_3508_M1_ID:   // 0x201
-            case CAN_3508_M2_ID:   // 0x202
-            case CAN_3508_M3_ID:   // 0x203
-            {
-                uint8_t idx = rx_header_can2.StdId - CAN_3508_M1_ID;  // 0..2
-                get_motor_measure(&motor_can2[idx], rx_data_can2);
-                break;
-            }
-            default:
-                break;
+        /* GM6020 转向电机：模组1-4，CAN ID 0x205-0x208 → motor_chassis[4-7] */
+        case CAN_STEER_M1_ID:   /* 0x205 模组1转向 */
+        case CAN_STEER_M2_ID:   /* 0x206 模组2转向 */
+        case CAN_STEER_M3_ID:   /* 0x207 模组3转向 */
+        case 0x208:             /* 0x208 模组4转向 */
+        {
+            uint8_t idx = (uint8_t)(rx_header_can2.StdId - CAN_STEER_M1_ID) + 4U;
+            get_motor_measure(&motor_chassis[idx], rx_data_can2);
+            break;
+        }
+
+        case DM4340_M1:
+        {
+
+            DM4340_Date[0].id = (rx_data_can2[0]) & 0x0F;                               // 电机ID
+            MD_CanReceive(&DM4340_Date[0], rx_data_can2);                 // 反馈帧解包
+
+            motor_feedback_states[0].feedback_received = true;          // 接收到电机反馈，成功使能
+
+            break;
+        }
+        case DM4340_M2:
+        {
+            DM4340_Date[1].id = (rx_data_can2[0]) & 0x0F;
+            MD_CanReceive(&DM4340_Date[1], rx_data_can2);
+
+            motor_feedback_states[1].feedback_received = true;
+
+            break;
+        }
+        case DM4340_M3:
+        {
+            DM4340_Date[2].id = (rx_data_can2[0]) & 0x0F;
+            MD_CanReceive(&DM4340_Date[2], rx_data_can2);
+
+            motor_feedback_states[2].feedback_received = true;
+
+            break;
+        }
+
+        default:
+        {
+            break;
+        }
         }
     }
 }
@@ -200,22 +210,22 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
   * @param[in]      rev: (0x208) 保留，电机控制电流
   * @retval         none
   */
-void CAN_cmd_gimbal(int16_t yaw, int16_t pitch, int16_t shoot, int16_t rev)
+void CAN_cmd_steer(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
 {
     uint32_t send_mail_box;
-    gimbal_tx_message.StdId = CAN_GIMBAL_ALL_ID;
+    gimbal_tx_message.StdId = CAN_STEER_ALL_ID;
     gimbal_tx_message.IDE = CAN_ID_STD;
     gimbal_tx_message.RTR = CAN_RTR_DATA;
     gimbal_tx_message.DLC = 0x08;
-    gimbal_can_send_data[0] = (yaw >> 8);
-    gimbal_can_send_data[1] = yaw;
-    gimbal_can_send_data[2] = (pitch >> 8);
-    gimbal_can_send_data[3] = pitch;
-    gimbal_can_send_data[4] = (shoot >> 8);
-    gimbal_can_send_data[5] = shoot;
-    gimbal_can_send_data[6] = (rev >> 8);
-    gimbal_can_send_data[7] = rev;
-    HAL_CAN_AddTxMessage(&GIMBAL_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
+    gimbal_can_send_data[0] = (m1 >> 8);
+    gimbal_can_send_data[1] = (m1 & 0xFF);
+    gimbal_can_send_data[2] = (m2 >> 8);
+    gimbal_can_send_data[3] = (m2 & 0xFF);
+    gimbal_can_send_data[4] = (m3 >> 8);
+    gimbal_can_send_data[5] = (m3 & 0xFF);
+    gimbal_can_send_data[6] = (m4 >> 8);
+    gimbal_can_send_data[7] = (m4 & 0xFF);
+    HAL_CAN_AddTxMessage(&STEER_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
 }
 
 /**
@@ -286,26 +296,6 @@ void CAN_cmd_chassis(int16_t motor1, int16_t motor2, int16_t motor3, int16_t mot
     HAL_CAN_AddTxMessage(&CHASSIS_CAN, &chassis_tx_message, chassis_can_send_data, &send_mail_box);
 }
 
-// CAN2 上 3 个 M3508 电流下发(0x200 广播帧 -> 0x201/0x202/0x203)。
-// 击球臂双电机反相由调用方传 (+I_arm, -I_arm)，第三路为抛球蓄力。
-void CAN_cmd_can2(int16_t motor1, int16_t motor2, int16_t motor3)
-{
-    uint32_t send_mail_box;
-    gimbal_tx_message.StdId = CAN_CHASSIS_ALL_ID;   // 0x200
-    gimbal_tx_message.IDE   = CAN_ID_STD;
-    gimbal_tx_message.RTR   = CAN_RTR_DATA;
-    gimbal_tx_message.DLC   = 0x08;
-    gimbal_can_send_data[0] = motor1 >> 8;
-    gimbal_can_send_data[1] = motor1;
-    gimbal_can_send_data[2] = motor2 >> 8;
-    gimbal_can_send_data[3] = motor2;
-    gimbal_can_send_data[4] = motor3 >> 8;
-    gimbal_can_send_data[5] = motor3;
-    gimbal_can_send_data[6] = 0;
-    gimbal_can_send_data[7] = 0;
-    HAL_CAN_AddTxMessage(&GIMBAL_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
-}
-
 
 /**
   * @brief          return the yaw 6020 motor data point
@@ -369,26 +359,15 @@ const motor_measure_t *get_chassis_motor_measure_point(uint8_t i)
     return &motor_chassis[(i & 0x03)];
 }
 
-/**
-  * @brief          return the swerve steer motor (GM6020) data point
-  * @param[in]      i: motor number,range [0,3] for modules 1-4
-  * @retval         motor data point
-  */
-/**
-  * @brief          返回舵轮转向电机(GM6020)数据指针
-  * @param[in]      i: 电机编号,范围[0,3]对应模组1-4
-  * @retval         电机数据指针
-  */
+/* 转向电机数据指针（模组1-4，motor_chassis[4-7]）*/
+const motor_measure_t *get_steer_m1_motor_measure_point(void) { return &motor_chassis[4]; }
+const motor_measure_t *get_steer_m2_motor_measure_point(void) { return &motor_chassis[5]; }
+const motor_measure_t *get_steer_m3_motor_measure_point(void) { return &motor_chassis[6]; }
+
 const motor_measure_t *get_swerve_steer_motor_measure_point(uint8_t i)
 {
-    // 转向电机保存在motor_chassis[4-7]，对应模组0-3
-    return &motor_chassis[4 + (i & 0x03)];
-}
-
-// 返回 CAN2 上第 i 个 M3508 反馈数据指针 (i∈[0,2]：0/1=击球臂，2=抛球蓄力)
-const motor_measure_t *get_can2_motor_measure_point(uint8_t i)
-{
-    return &motor_can2[i % 3];
+    /* 转向电机保存在 motor_chassis[4-7]，对应模组0-3 */
+    return &motor_chassis[4U + (i & 0x03U)];
 }
 
 
@@ -420,94 +399,11 @@ void MD4340_motor_PID_Control(uint32_t id, float torq)
     TxData[6] = t >> 8;  // torque high byte
     TxData[7] = t & 0xFF; // torque low byte
     
-    HAL_CAN_AddTxMessage(&GIMBAL_CAN, &CAN_DMmsg_TxHeader, TxData, (uint32_t *)CAN_TX_MAILBOX0);
+    HAL_CAN_AddTxMessage(&STEER_CAN, &CAN_DMmsg_TxHeader, TxData, (uint32_t *)CAN_TX_MAILBOX0);
 }
 
 
-/**
-  * @brief          DM motor data receive
-  * @param[in]      motor: motor data structure
-  * @param[in]      RxDate: received CAN data
-  * @retval         none
-  */
-/**
-  * @brief          DM电机数据解包
-  * @param[in]      motor: 电机数据结构体
-  * @param[in]      RxData: 接收的CAN数据
-  * @retval         none
-  */
-void MD_CanReceive(s_motor_data_t *motor, uint8_t RxData[8])
-{
-    int p_int = (RxData[1] << 8) | RxData[2];
-    int v_int = (RxData[3] << 4) | (RxData[4] >> 4);
-    int i_int = ((RxData[4] & 0xf) << 8) | (RxData[5]);
-    int T_int = RxData[6];
-    if (motor->id == 0x01)
-    {
-        motor->state = (RxData[0]) >> 4;
-        motor->esc_back_position = uint_to_float(p_int, DM4340_P_MIN, DM4340_P_MAX, 16); // 电机位置
-        motor->esc_back_speed = uint_to_float(v_int, DM4340_V_MIN, DM4340_V_MAX, 12);    // 电机速度
-        motor->esc_back_current = uint_to_float(i_int, DM4340_T_MIN, DM4340_T_MAX, 12);  //	电机扭矩/电流
-        motor->Tmos = (float)(RxData[6]);
-        motor->Tcoil = (float)(RxData[7]);
-    }
-    if (motor->id == 0x02)
-    {
-        motor->state = (RxData[0]) >> 4;
-        motor->esc_back_position = uint_to_float(p_int, DM4340_P_MIN, DM4340_P_MAX, 16); // 电机位置
-        motor->esc_back_speed = uint_to_float(v_int, DM4340_V_MIN, DM4340_V_MAX, 12);    // 电机速度
-        motor->esc_back_current = uint_to_float(i_int, DM4340_T_MIN, DM4340_T_MAX, 12);  //	电机扭矩/电流
-        motor->Tmos = (float)(RxData[6]);
-        motor->Tcoil = (float)(RxData[7]);
-    }
-    if (motor->id == 0x03)
-    {
-        motor->state = (RxData[0]) >> 4;
-        motor->esc_back_position = uint_to_float(p_int, DM4340_P_MIN, DM4340_P_MAX, 16); // 电机位置
-        motor->esc_back_speed = uint_to_float(v_int, DM4340_V_MIN, DM4340_V_MAX, 12);    // 电机速度
-        motor->esc_back_current = uint_to_float(i_int, DM4340_T_MIN, DM4340_T_MAX, 12);  //	电机扭矩/电流
-        motor->Tmos = (float)(RxData[6]);
-        motor->Tcoil = (float)(RxData[7]);
-    }
-//    motor->id = (RxData[0])&0x0F;
-//    motor->state = (RxData[0])>>4;
-//    motor->p_int = (RxData[1]<<8)|RxData[2];
-//    motor->v_int = (RxData[3]<<4)|(RxData[4]>>4);
-//    motor->t_int = ((RxData[4]&0xF)<<8)|RxData[5];
-//
-//    // 位置解包 (-12.5,12.5)
-//    motor->esc_back_position = uint_to_float(motor->p_int, DM4340_P_MIN, DM4340_P_MAX, 16);
-//
-//    // 速度解包 (-45.0,45.0)
-//    motor->esc_back_speed = uint_to_float(motor->v_int, DM4340_V_MIN, DM4340_V_MAX, 12);
-//
-//    // 转矩解包 (-18.0,18.0)
-//    motor->esc_back_current = uint_to_float(motor->t_int, DM4340_T_MIN, DM4340_T_MAX, 12);
-//
-//    // 温度解包
-//    motor->Tmos = (float)(RxData[6]);
-//    motor->Tcoil = (float)(RxData[7]);
-//
-//    // 计算总角度
-//    if(motor->esc_back_position_last - motor->esc_back_position > 4096)
-//        motor->circle_num++;
-//    else if(motor->esc_back_position - motor->esc_back_position_last > 4096)
-//        motor->circle_num--;
-//
-//    motor->serial_position = motor->circle_num * 8192 + motor->esc_back_position;
-//    motor->serial_angle = motor->serial_position / 8192 * 2 * PI;
-//    motor->esc_back_position_last = motor->esc_back_position;
-//    motor->p_int = (RxData[0] << 8) | RxData[1];
-//    motor->v_int = (RxData[2] << 4) | (RxData[3] >> 4);
-//    motor->t_int = ((RxData[3] & 0x0F) << 8) | RxData[4];
-//
-//    motor->esc_back_position = uint_to_float(motor->p_int, DM4340_P_MIN, DM4340_P_MAX, 16);
-//    motor->esc_back_speed = uint_to_float(motor->v_int, DM4340_V_MIN, DM4340_V_MAX, 12);
-//    motor->esc_back_current = uint_to_float(motor->t_int, DM4340_T_MIN, DM4340_T_MAX, 12);
-//
-//    motor->Tmos = (float)RxData[6];
-//    motor->state = RxData[0] >> 4;
-}
+
 
 
 
@@ -557,7 +453,7 @@ void CAN_cmd_motor_control(uint16_t can_id, uint16_t mode_offset, bool enable)
     /* 根据enable参数设置第8字节 */
     gimbal_can_send_data[7] = enable ? 0xFC : 0xFD;
 
-    HAL_CAN_AddTxMessage(&GIMBAL_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
+    HAL_CAN_AddTxMessage(&STEER_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
 }
 
 
@@ -574,80 +470,11 @@ void CAN_cmd_motor_set_zero(uint16_t can_id)
     memset(gimbal_can_send_data, 0xFF, 7);
     /* 根据enable参数设置第8字节 */
     gimbal_can_send_data[7] =0xFE;
-    HAL_CAN_AddTxMessage(&GIMBAL_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
+    HAL_CAN_AddTxMessage(&STEER_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
 }
 
 
 
 
 
-/* 封装的DM4340控制接口实现 */
 
-// PID参数定义
-#define DM4340_ANGLE_KP 4.0f
-#define DM4340_ANGLE_KI 0.0f
-#define DM4340_ANGLE_KD 2.0f
-#define DM4340_ANGLE_OUT_MAX 30.0f
-
-#define DM4340_SPEED_KP 2.0f
-#define DM4340_SPEED_KI 0.0f
-#define DM4340_SPEED_KD 1.0f
-//#define DM4340_SPEED_OUT_MAX 10.0f
-#define DM4340_SPEED_OUT_MAX 3.0f
-
-/**
-  * @brief  DM4340控制初始化
-  * @param  motor_id: 电机ID (0-2)
-  */
-void DM4340_Control_Init(uint8_t motor_id)
-{
-    if(motor_id > 2) return;
-    
-    // 初始化角度环PID参数
-    DM4340_Date[motor_id].f_kp = DM4340_ANGLE_KP;
-    DM4340_Date[motor_id].f_p = 0;
-    DM4340_Date[motor_id].f_kd = DM4340_ANGLE_KD;
-    
-    // 初始化速度环PID参数
-    DM4340_Date[motor_id].f_v = 0;
-    DM4340_Date[motor_id].Kp = DM4340_SPEED_KP;
-    DM4340_Date[motor_id].Kd = DM4340_SPEED_KD;
-}
-
-/**
-  * @brief  设置DM4340目标角度
-  * @param  motor_id: 电机ID (0-2)
-  * @param  angle: 目标角度(弧度)
-  */
-void DM4340_Set_Target_Angle(uint8_t motor_id, float angle)
-{
-    if(motor_id > 2) return;
-    
-    DM4340_Date[motor_id].target_angle = angle;
-}
-
-/**
-  * @brief  DM4340控制循环
-  * @param  motor_id: 电机ID (0-2)
-  */
-void DM4340_Control_Loop(uint8_t motor_id)
-{
-    if(motor_id > 2) return;
-    
-    s_motor_data_t *motor = &DM4340_Date[motor_id];
-
-    // 1. 角度环计算
-    float angle_error = motor->target_angle - motor->esc_back_position;
-    motor->f_p = angle_error;
-    float speed_set = motor->f_kp * motor->f_p + motor->f_kd * (motor->f_p - motor->esc_back_angle);
-    speed_set = constrain(speed_set, -DM4340_ANGLE_OUT_MAX, DM4340_ANGLE_OUT_MAX);
-    
-    // 2. 速度环计算
-    float speed_error = speed_set - motor->esc_back_speed;
-    float current_set = motor->Kp * speed_error;
-    current_set = constrain(current_set, -DM4340_SPEED_OUT_MAX, DM4340_SPEED_OUT_MAX);
-    
-    // 3. 输出电流
-    motor->out_current = current_set;
-    MD4340_motor_PID_Control(motor->id, motor->out_current);
-}

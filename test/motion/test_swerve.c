@@ -1,0 +1,78 @@
+#include "swerve_chassis.h"
+#include "swerve_module.h"
+#include "CAN_receive.h"
+#include "motion_config.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static motor_measure_t drives[4],steers[4];
+static uint32_t now;
+uint32_t HAL_GetTick(void) { return now; }
+const motor_measure_t *get_chassis_motor_measure_point(uint8_t i) { return &drives[i]; }
+const motor_measure_t *get_swerve_steer_motor_measure_point(uint8_t i) { return &steers[i]; }
+void CAN_cmd_chassis(int16_t a,int16_t b,int16_t c,int16_t d) { (void)a;(void)b;(void)c;(void)d; }
+void CAN_cmd_steer(int16_t a,int16_t b,int16_t c,int16_t d) { (void)a;(void)b;(void)c;(void)d; }
+static void refresh(void)
+{
+    for (unsigned i=0;i<4;++i) { drives[i].last_rx_ms=steers[i].last_rx_ms=now; }
+}
+int main(void)
+{
+    const uint16_t zero[]={5444,5,6666,6792};
+    for (unsigned i=0;i<4;++i) {
+        drives[i].rx_cnt=steers[i].rx_cnt=1;steers[i].ecd=zero[i];
+    }
+    swerve_chassis_init();swerve_chassis_set_auto_protection(1,now);
+    swerve_chassis_update();
+    assert(swerve_chassis_feedback_ready(now));
+    assert(swerve_chassis_prepare_translation(1000,0));
+    assert(!swerve_chassis_prepare_translation(0,1000));
+    /* Same maximum target rpm as manual multiplier=2, current cap unchanged. */
+    swerve_chassis_set_drive_scale(2);
+    swerve_chassis_set_auto_protection(0,now);
+    swerve_chassis_set_velocity(1,0,0);
+    for(unsigned i=0;i<4;++i)
+        assert(fabsf(swerve_module_get_state(i)->target_speed)==12000);
+    swerve_chassis_set_auto_protection(1,now);
+    swerve_chassis_set_drive_scale(MOTION_AUTO_DRIVE_SCALE);
+    swerve_chassis_set_velocity(1,0,0);
+    for(unsigned i=0;i<4;++i)
+        assert(fabsf(swerve_module_get_state(i)->target_speed)==12000);
+    float previous[4]={0};
+    for (now=1;now<500;++now) {
+        refresh();swerve_chassis_set_auto_protection(1,now);swerve_chassis_update();
+        assert(swerve_chassis_drive_limited());
+        for (unsigned i=0;i<4;++i) {
+            float current=swerve_module_get_state(i)->drive_output;
+            assert(fabsf(current)<=MOTION_DRIVE_CURRENT_LIMIT);
+            assert(fabsf(current-previous[i])<=MOTION_DRIVE_CURRENT_SLEW_S*.001f+1);
+            previous[i]=current;
+        }
+    }
+    /* Saturation should not leave enough integral to drive a stopped wheel. */
+    swerve_chassis_set_velocity(0,0,0);
+    for(unsigned i=0;i<4;++i) drives[i].speed_rpm = (i==1 || i==2) ? -1000 : 1000;
+    for (;now<900;++now) {
+        refresh();swerve_chassis_set_auto_protection(1,now);swerve_chassis_update();
+        for(unsigned i=0;i<4;++i) {
+            float current=swerve_module_get_state(i)->drive_output;
+            assert(fabsf(current-previous[i])<=MOTION_DRIVE_CURRENT_SLEW_S*.001f+1);
+            previous[i]=current;
+        }
+    }
+    for(unsigned i=0;i<4;++i) drives[i].speed_rpm=0;
+    refresh();swerve_chassis_update();
+    /* Standstill releases brake torque immediately: explicit slew exception. */
+    for(unsigned i=0;i<4;++i) assert(swerve_module_get_state(i)->drive_output==0);
+    assert(!swerve_chassis_drive_limited());
+    /* Freshness, not merely rx_cnt!=0. */
+    now+=100;
+    assert(!swerve_chassis_feedback_ready(now));
+    swerve_chassis_set_velocity(1,0,0);swerve_chassis_update();
+    for(unsigned i=0;i<4;++i) {
+        assert(swerve_module_get_state(i)->drive_output==0);
+        assert(swerve_module_get_state(i)->steer_output==0);
+    }
+    puts("swerve current bounds, pre-steer, saturation recovery and CAN timeout passed");
+}

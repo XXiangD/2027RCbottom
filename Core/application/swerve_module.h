@@ -34,7 +34,11 @@ typedef struct {
     uint8_t enabled;      // 0 = 失能(输出 0 电流)
     int16_t steer_output; // 本拍 GM6020 输出
     int16_t drive_output; // 本拍 M3508 输出
+    uint8_t drive_limited; // automatic current/slew saturation in error direction
 } swerve_module_state_t;
+
+/* Auto-only current/traction guard; manual PID behavior is unchanged. */
+void swerve_module_set_auto_protection(uint8_t enabled, float dt_s);
 
 /* PID 初始化 */
 void swerve_module_init(uint8_t module_id);

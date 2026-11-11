@@ -20,6 +20,8 @@ typedef struct {
     float pitch;         /* degrees */
     float roll;          /* degrees */
     float angular_rate;  /* degrees/s */
+    uint32_t sample_ms;   /* HAL_GetTick at frame completion; atomic with pose */
+    uint32_t sequence;    /* increments only on accepted complete frames */
     uint8_t valid;        /* finite, complete frame received within 100 ms */
 } ops_position_t;
 

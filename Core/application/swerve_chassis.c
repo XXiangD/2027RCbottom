@@ -9,7 +9,7 @@
 #include "CAN_receive.h"
 #include <math.h>
 
-#define DRIVE_MAX_RPM      3000.0f   // 摇杆满量程对应的 M3508 转子转速(rpm)
+#define DRIVE_MAX_RPM      6000.0f   // M3508 额定：输出轴约 469 rpm，转子约 8900 rpm
 
 /* 接入的模组掩码：bit i = 模组 i+1 */
 #define ACTIVE_MODULES     0x0FU
@@ -28,6 +28,44 @@ static float s_drive_scale = 1.0f;   // 速度倍率，由遥控右摇杆前后�
 static int module_active(uint8_t i)
 {
     return (ACTIVE_MODULES >> i) & 1U;
+}
+
+void swerve_chassis_set_auto_protection(uint8_t enabled, uint32_t now_ms)
+{
+    static uint32_t last_ms;
+    uint32_t elapsed = now_ms - last_ms;
+    last_ms = now_ms;
+    swerve_module_set_auto_protection(enabled, elapsed * 0.001f);
+}
+
+uint8_t swerve_chassis_feedback_ready(uint32_t now_ms)
+{
+    for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; ++i) {
+        if (!module_active(i)) continue;
+        const motor_measure_t *d = get_chassis_motor_measure_point(i);
+        const motor_measure_t *s = get_swerve_steer_motor_measure_point(i);
+        if (!d->rx_cnt || !s->rx_cnt || now_ms - d->last_rx_ms > 50U ||
+            now_ms - s->last_rx_ms > 50U) return 0;
+    }
+    return 1;
+}
+
+uint8_t swerve_chassis_prepare_translation(float vx, float vy)
+{
+    if (hypotf(vx, vy) < 1.0f) {
+        swerve_chassis_set_velocity(0, 0, 0);
+        return 1;
+    }
+    float angle = atan2f(vy, vx);
+    uint8_t ready = 1;
+    for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; ++i) {
+        if (!module_active(i)) continue;
+        swerve_module_set_target(i, angle, 0.0f);
+        const swerve_module_state_t *m = swerve_module_get_state(i);
+        /* abs(sin(error)) alone would accept 180deg; cos checks optimized angle. */
+        if (cosf(m->target_angle - m->angle) < 0.9961947f) ready = 0; /* 5deg */
+    }
+    return ready;
 }
 
 void swerve_chassis_init(void)
@@ -87,15 +125,6 @@ void swerve_chassis_home(void)
     }
 }
 
-void swerve_chassis_set_steer_only(float angle)
-{
-    for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; i++) {
-        if (module_active(i)) {
-            swerve_module_set_target(i, angle, 0.0f);
-        }
-    }
-}
-
 void swerve_chassis_stop(void)
 {
     for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; i++) {
@@ -118,6 +147,16 @@ void swerve_chassis_update(void)
         steer[i] = m->steer_output;
     }
 
-    CAN_cmd_chassis(drive[0], drive[1], drive[2], drive[3]);   // CAN1 0x200
-    CAN_cmd_gimbal(steer[0], steer[1], steer[2], steer[3]);    // CAN2 0x1FF
+    CAN_cmd_chassis(drive[0], drive[1], drive[2], drive[3]);  /* 驱动轮 M3508，CAN1 0x200 */
+    CAN_cmd_steer(steer[0], steer[1], steer[2], steer[3]);    /* 转向 GM6020，CAN2 0x1FF */
+}
+
+/* Previous control tick: conservative OR, not a measured wheel-slip flag. */
+uint8_t swerve_chassis_drive_limited(void)
+{
+    for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; ++i) {
+        const swerve_module_state_t *m = swerve_module_get_state(i);
+        if (module_active(i) && m && m->enabled && m->drive_limited) return 1;
+    }
+    return 0;
 }

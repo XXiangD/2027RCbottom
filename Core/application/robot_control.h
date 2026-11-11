@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define AUTO_ROUTE_POINT_COUNT 4U
+#define AUTO_ROUTE_POINT_COUNT 2U
 
 typedef enum {
     AUTO_ROUTE_IDLE = 0,
@@ -21,7 +21,8 @@ typedef enum {
     AUTO_ROUTE_MOVING,
     AUTO_ROUTE_DWELL,
     AUTO_ROUTE_COMPLETE,
-    AUTO_ROUTE_ZERO_FAILED
+    AUTO_ROUTE_ZERO_FAILED,
+    AUTO_ROUTE_MOTION_FAULT
 } auto_route_state_t;
 
 typedef struct {

@@ -19,6 +19,7 @@
 #include "swerve_chassis.h"
 #include "ops_positioning.h"
 #include "position_controller.h"
+#include "motion_config.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -60,15 +61,16 @@ typedef struct {
 } ops_zero_request_t;
 static ops_zero_request_t zero_request;
 static uint32_t auto_rezero_enter_ms;
+static ops_position_t rezero_previous;
+static uint32_t rezero_stationary_since;
+static uint8_t rezero_have_sample, rezero_stationary;
 
 // OPS 坐标：X 右、Y 前，单位 mm / 度。每次拨入自动，当前位置重新定义为 (0,0,0)。
-// 路线：前进 10m → 左移 4m → 后退 4m → 右移 4m
+// 6m 直线往返；每端停稳后驻留 1s。起点前方必须留出整段空间和缓冲。
 #define ROUTE_DWELL_MS         1000U
 static const float route[][3] = {
-    {    0.0f, 10000.0f, 0.0f },   // 前进 10m
-    { -4000.0f, 10000.0f, 0.0f },  // 左移 4m
-    { -4000.0f,  0.0f, 0.0f },  // 后退 4m
-    {    0.0f,  0.0f, 0.0f },   // 右移 4m
+    {    0.0f, MOTION_ROUTE_FORWARD_MM, 0.0f },
+    {    0.0f,    0.0f, 0.0f },
 };
 #define ROUTE_LEN (sizeof(route) / sizeof(route[0]))
 _Static_assert(ROUTE_LEN == AUTO_ROUTE_POINT_COUNT, "route debug size mismatch");
@@ -77,7 +79,10 @@ static uint32_t route_start_ms;
 volatile auto_route_debug_t g_auto_route;
 
 // BMI088 读数与加速度滤波
-static fp32 gyro[3], accel[3], temp;
+static fp32 accel[3];
+#ifndef SKIP_BMI088
+static fp32 gyro[3], temp;
+#endif
 static float accel_true[3], accel_bias[3];
 
 static void route_set_target(void)
@@ -86,7 +91,7 @@ static void route_set_target(void)
     for (uint8_t axis = 0; axis < 3; ++axis) {
         g_auto_route.target[axis] = route[index][axis];
     }
-    // 切目标同时清 PID 历史，去程的积分/微分状态不会带入回程。
+    // 仅停稳锁定后接受下一段目标；运动中换目标会锁定故障。
     position_controller_set_target(route[index][0], route[index][1], route[index][2]);
 }
 
@@ -105,6 +110,7 @@ static void auto_mode_enter(void)
     g_auto_route.state = AUTO_ROUTE_ZEROING;
     memset(&zero_request, 0, sizeof(zero_request));
     auto_rezero_enter_ms = current_time_stamp;
+    rezero_have_sample = rezero_stationary = 0;
     position_controller_reset();
 }
 
@@ -112,7 +118,7 @@ static void auto_mode_enter(void)
 static uint8_t ops_zero_step(const ops_position_t *pos)
 {
     if (zero_request.sent && pos->valid &&
-        g_ops_link.frames != zero_request.sent_frame &&
+        pos->sequence != zero_request.sent_frame &&
         fabsf(pos->x) <= OPS_ZERO_XY_MM && fabsf(pos->y) <= OPS_ZERO_XY_MM &&
         fabsf(pos->angle) <= OPS_ZERO_ANGLE_DEG) {
         return 1;
@@ -154,7 +160,9 @@ static int read_remote_input(remote_input_t *input)
 // IMU 读取（BMI088，SPI1）
 static void imu_update(void)
 {
+#ifndef SKIP_BMI088
     BMI088_read(gyro, accel, &temp);
+#endif
 }
 
 // 遥控器读取 + 模式选择（右拨杆 s[0]，边沿触发）
@@ -228,10 +236,11 @@ static void manual_chassis_update(void)
     float speed_mult = input.speed + 1.0f;
 
     swerve_chassis_set_drive_scale(speed_mult);
-    swerve_chassis_set_velocity(input.ly, -input.lx, input.rx);
+    /* Swap RC clockwise/counterclockwise only; auto heading sign is unchanged. */
+    swerve_chassis_set_velocity(input.ly, -input.lx, -input.rx);
 }
 
-// 连续在到达范围内停留 2 秒后记录到达位姿，再换目标；偏离或丢帧重新计时。
+// 规划器确认位置与速度都达标后，再驻留 ROUTE_DWELL_MS。
 static void route_update(const ops_position_t *pos)
 {
     if (!position_controller_reached()) {
@@ -266,8 +275,27 @@ static void auto_chassis_update(void)
     ops_copy_position(&pos);
 
     if (g_auto_route.state == AUTO_ROUTE_ZEROING) {
-        swerve_chassis_stop();
-        if (ops_zero_step(&pos)) {
+        swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
+        /* Don't redefine the origin while the chassis is still sliding. */
+        if (pos.valid && (!rezero_have_sample || pos.sequence != rezero_previous.sequence)) {
+            uint32_t sample_dt = pos.sample_ms - rezero_previous.sample_ms;
+            float speed = sample_dt && rezero_have_sample ?
+                hypotf(pos.x - rezero_previous.x, pos.y - rezero_previous.y) * 1000.0f / sample_dt :
+                MOTION_STOP_SPEED_MM_S + 1.0f;
+            if (speed > MOTION_STOP_SPEED_MM_S || fabsf(pos.angular_rate) > 3.0f)
+                rezero_stationary = 0;
+            else if (!rezero_stationary) {
+                rezero_stationary = 1;
+                rezero_stationary_since = current_time_stamp;
+            }
+            rezero_previous = pos;
+            rezero_have_sample = 1;
+        }
+        if (!pos.valid) rezero_stationary = 0;
+        /* Once ACT0 was sent, its coordinate jump isn't physical motion. */
+        uint8_t zero_allowed = zero_request.sent ||
+            (rezero_stationary && current_time_stamp - rezero_stationary_since >= 200U);
+        if (zero_allowed && ops_zero_step(&pos)) {
             route_start();
         } else if (current_time_stamp - auto_rezero_enter_ms >= AUTO_REZERO_TIMEOUT_MS) {
             // 不能确认 (0,0,0) 就结束本次尝试；重新拨入自动可重试。
@@ -281,17 +309,32 @@ static void auto_chassis_update(void)
         swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
         return;
     }
-    if (!pos.valid) {
-        swerve_chassis_stop();
-        position_controller_reset();
-        g_auto_route.state = AUTO_ROUTE_MOVING;
-        return;
+    /* Fixed auto headroom, paired with controller normalization; never inherit
+     * RC scale. The physical cruise target remains MOTION_CRUISE_MM_S. */
+    swerve_chassis_set_drive_scale(MOTION_AUTO_DRIVE_SCALE);
+    position_feedback_t feedback = {
+        .x = pos.x, .y = pos.y, .angle = pos.angle,
+        .angular_rate = pos.angular_rate,
+        .sample_ms = pos.sample_ms, .sequence = pos.sequence, .valid = pos.valid
+    };
+    feedback.actuators_valid = swerve_chassis_feedback_ready(HAL_GetTick());
+    feedback.steering_ready = 1;
+    feedback.drive_limited = swerve_chassis_drive_limited();
+    if (g_position_debug.state == POSITION_WAIT_FEEDBACK) {
+        float dx = g_auto_route.target[0] - pos.x;
+        float dy = g_auto_route.target[1] - pos.y;
+        float h = MOTION_ANGLE_SIGN * pos.angle * 0.01745329252f;
+        feedback.steering_ready = swerve_chassis_prepare_translation(
+            -dx * sinf(h) + dy * cosf(h), -dx * cosf(h) - dy * sinf(h));
     }
-
     float vx, vy, wz;
-    position_controller_update(pos.x, pos.y, pos.angle, &vx, &vy, &wz);
-    route_update(&pos);
-    swerve_chassis_set_velocity(vx, vy, wz);
+    /* OPS timestamps use HAL tick, not the separate TIM6 scheduler epoch. */
+    position_controller_update(&feedback, HAL_GetTick(), &vx, &vy, &wz);
+    if (position_controller_faulted()) g_auto_route.state = AUTO_ROUTE_MOTION_FAULT;
+    else route_update(&pos);
+    /* Do not overwrite the zero-speed pre-steer target while still waiting. */
+    if (g_position_debug.state != POSITION_WAIT_FEEDBACK)
+        swerve_chassis_set_velocity(vx, vy, wz);
 }
 
 // 状态机：按 control_mode 分发底盘目标
@@ -381,6 +424,7 @@ void robot_control_tick(uint32_t tick_ms)
     imu_update();             // BMI088 读取
     remote_update();          // 遥控器 + 模式选择
     ops_zero_update();        // 失能期间完成初始归零
+    swerve_chassis_set_auto_protection(control_mode == 2, HAL_GetTick());
     state_machine_update();   // 状态机 + 舵轮解算
     swerve_chassis_update();  // 舵轮底盘更新
     for (uint8_t axis = 0; axis < 3; ++axis) {
@@ -415,11 +459,11 @@ void robot_control_handle_exti(uint16_t gpio_pin)
     if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_12) == GPIO_PIN_SET) {
         // 上升沿触发：仅记录
         snprintf(temp_buffer, sizeof(temp_buffer),
-                 "[INT] PB12 Rising Edge at %lums\r\n", now);
+                 "[INT] PB12 Rising Edge at %lums\r\n", (unsigned long)now);
     } else {
         // 下降沿触发：仅记录(发球已改由遥控左拨杆 s[1] 驱动 striker 状态机)
         snprintf(temp_buffer, sizeof(temp_buffer),
-                 "[INT] PB12 Falling Edge at %lums\r\n", now);
+                 "[INT] PB12 Falling Edge at %lums\r\n", (unsigned long)now);
     }
 
     uart_queue_send(temp_buffer, strlen(temp_buffer));

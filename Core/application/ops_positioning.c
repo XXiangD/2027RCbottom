@@ -82,7 +82,9 @@ static void receive_byte(uint8_t byte)
     current_position.y = values[4];
     current_position.angular_rate = values[5];
     current_position.valid = 1;
-    g_ops_link.last_frame_ms = HAL_GetTick();
+    current_position.sample_ms = HAL_GetTick();
+    current_position.sequence++;
+    g_ops_link.last_frame_ms = current_position.sample_ms;
     g_ops_link.frames++;
     frame_used = 0;
 }
