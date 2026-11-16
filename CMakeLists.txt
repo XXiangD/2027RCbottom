@@ -65,6 +65,14 @@ add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32F407xx -DSKIP_BMI088)  # TODO: è
 
 file(GLOB_RECURSE SOURCES "Core/*.*" "Drivers/*.*")
 
+# USB CDC: local application bridge plus pinned ST core/class sources.
+include_directories(Core/application USB_DEVICE/App USB_DEVICE/Target
+    Middlewares/ST/STM32_USB_Device_Library/Core/Inc
+    Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc)
+file(GLOB_RECURSE USB_SOURCES CONFIGURE_DEPENDS
+    "USB_DEVICE/*.c" "Middlewares/ST/STM32_USB_Device_Library/*.c")
+list(APPEND SOURCES ${USB_SOURCES})
+
 set(LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/STM32F407IGHX_FLASH.ld)
 
 add_link_options(-Wl,-gc-sections,--print-memory-usage,-Map=${PROJECT_BINARY_DIR}/${PROJECT_NAME}.map)

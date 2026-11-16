@@ -1,113 +1,83 @@
-/**
-  ******************************************************************************
-  * @file    host_comm.c
-  * @brief   上位机 UART 通信实现 (USART1)
-  ******************************************************************************
-  */
 #include "host_comm.h"
-#include "ops_positioning.h"
+#include "host_protocol.h"
 #include "main.h"
-#include "usart.h"   /* huart1 */
-#include <string.h>
+#include "usbd_cdc_if.h"
 #include <stdio.h>
+#include <string.h>
 
-/* 协议解析结果(供底盘控制读取) */
-volatile int32_t uart_x = 0;   // 前后
-volatile int32_t uart_y = 0;   // 左右
+volatile int32_t uart_x;
+volatile int32_t uart_y;
+volatile host_comm_debug_t g_host_comm;
+static host_parser_t parser;
+#define TX_QUEUE_SIZE 32U
+typedef struct { uint8_t data[128]; uint16_t length; } tx_item_t;
+static tx_item_t tx_queue[TX_QUEUE_SIZE];
+static volatile uint16_t tx_head;
+static volatile uint16_t tx_tail;
 
-#if !OPS_UART1_ENABLED
-/* ===== 发送队列 ===== */
-#define UART_QUEUE_SIZE 32
-typedef struct {
-    char     buffer[128];
-    uint16_t length;
-} uart_queue_item_t;
-
-static uart_queue_item_t uart_queue[UART_QUEUE_SIZE];
-static uint16_t uart_queue_head = 0;
-static uint16_t uart_queue_tail = 0;
-static volatile uint8_t dma_tx_complete = 1;  /* DMA 传输完成标志(TX 回调置位) */
-
-/* ===== 接收 ===== */
-static uint8_t  rx_byte;            /* 单字节接收缓冲 */
-static uint8_t  line_buffer[128];   /* 行缓冲 */
-static uint16_t line_pos = 0;
-
+void host_comm_reset_session(void)
+{
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    host_parser_reset(&parser);
+    tx_head = tx_tail = 0;
+    __set_PRIMASK(mask);
+}
 void host_comm_init(void)
 {
-    /* UART1 现由 OPS 码盘占用(DMA接收),上位机指令接收暂时禁用 */
-    // HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
+    host_comm_reset_session();
+    uart_x = uart_y = 0;
+    memset((void *)&g_host_comm, 0, sizeof(g_host_comm));
 }
-
 void uart_queue_send(const char *data, uint16_t length)
 {
-    if (length > sizeof(uart_queue[0].buffer)) length = sizeof(uart_queue[0].buffer);
-
-    /* 多生产者入队：主循环遥测 + USART1 RX 中断 + EXTI 中断都会调用本函数。
-     * 用临界区保护"判满 + 写槽 + 推进 head"三步，避免不同上下文抢同一槽位/丢消息。
-     * (与 scheduler.c:schedule_after 同一范式；消费端 process_uart_queue 为单一主循环上下文) */
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();                       /* 进入临界区 */
-    if ((uart_queue_head + 1) % UART_QUEUE_SIZE != uart_queue_tail) {
-        memcpy(uart_queue[uart_queue_head].buffer, data, length);
-        uart_queue[uart_queue_head].length = length;
-        uart_queue_head = (uart_queue_head + 1) % UART_QUEUE_SIZE;
+    if (!data || !length) return;
+    if (length > sizeof(tx_queue[0].data)) length = sizeof(tx_queue[0].data);
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    uint16_t next = (tx_head + 1U) % TX_QUEUE_SIZE;
+    if (next == tx_tail) {
+        ++g_host_comm.tx_dropped;
+    } else {
+        memcpy(tx_queue[tx_head].data, data, length);
+        tx_queue[tx_head].length = length;
+        tx_head = next;
     }
-    __set_PRIMASK(primask);                /* 退出临界区，恢复原中断使能状态 */
+    __set_PRIMASK(mask);
 }
-
 void process_uart_queue(void)
 {
-    if (dma_tx_complete && uart_queue_tail != uart_queue_head) {
-        dma_tx_complete = 0;
-        HAL_UART_Transmit_DMA(&huart1,
-                              (uint8_t *)uart_queue[uart_queue_tail].buffer,
-                              uart_queue[uart_queue_tail].length);
-        uart_queue_tail = (uart_queue_tail + 1) % UART_QUEUE_SIZE;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    if (tx_tail != tx_head) {
+        uint8_t result = CDC_Transmit_FS(tx_queue[tx_tail].data, tx_queue[tx_tail].length);
+        /* USB copies accepted data. Retain busy items; drop disconnected logs. */
+        if (result != USBD_BUSY) tx_tail = (tx_tail + 1U) % TX_QUEUE_SIZE;
+    }
+    __set_PRIMASK(mask);
+}
+static void line_received(void *context, int valid, int32_t y, int32_t x)
+{
+    (void)context;
+    char reply[80];
+    if (valid) {
+        uint32_t mask = __get_PRIMASK();
+        __disable_irq();
+        uart_y = y;
+        uart_x = x;
+        ++g_host_comm.valid_lines;
+        g_host_comm.last_frame_ms = HAL_GetTick();
+        __set_PRIMASK(mask);
+        int n = snprintf(reply, sizeof(reply), "OK uart_y=%ld uart_x=%ld\r\n", (long)y, (long)x);
+        uart_queue_send(reply, (uint16_t)n);
+    } else {
+        ++g_host_comm.invalid_lines;
+        static const char error[] = "ERR invalid coordinates\r\n";
+        uart_queue_send(error, sizeof(error) - 1U);
     }
 }
-
-/* ===== HAL 中断回调 ===== */
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+void host_comm_receive(const uint8_t *data, uint32_t length)
 {
-    if (huart->Instance == USART1) {
-        dma_tx_complete = 1;
-    }
+    g_host_comm.rx_bytes += length;
+    host_parser_feed(&parser, data, length, line_received, NULL);
 }
-
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-{
-    if (huart->Instance == USART1) {
-        if (rx_byte == '\n') {
-            // 收到整行，解析 "{y},{x}" 坐标
-            line_buffer[line_pos] = '\0';
-            long parsed_y = 0;
-            long parsed_x = 0;
-            if (sscanf((char *)line_buffer, "%ld,%ld", &parsed_y, &parsed_x) == 2) {
-                uart_y = (int32_t)parsed_y;
-                uart_x = (int32_t)parsed_x;
-                char tmp[64];
-                snprintf(tmp, sizeof(tmp), "Parsed coordinates: X=%ld, Y=%ld\r\n",
-                         parsed_y, parsed_x);
-                uart_queue_send(tmp, strlen(tmp));
-            }
-            line_pos = 0;
-        } else {
-            if (line_pos < sizeof(line_buffer) - 1) {
-                line_buffer[line_pos++] = rx_byte;
-            }
-        }
-        HAL_UART_Receive_IT(&huart1, &rx_byte, 1);  // 重新启动单字节接收
-    }
-}
-
-#else
-/* UART1 is wired to OPS. Suppress host logs and its competing RX callback. */
-void host_comm_init(void) {}
-void uart_queue_send(const char *data, uint16_t length)
-{
-    (void)data;
-    (void)length;
-}
-void process_uart_queue(void) {}
-#endif

@@ -96,6 +96,13 @@
 
 ---
 
+## USB CDC 上位机通信
+
+AGX 可通过 USB CDC 向 C 板发送 `120,80\n`，接收
+`OK uart_y=120 uart_x=80`。USART1 继续用于 OPS，USART3 继续用于遥控。
+当前 USB 坐标保存为上位机输入，尚未接入本分支的 OPS 路线控制。
+协议、接线、构建与测试见 [USB CDC 使用说明](docs/USB_CDC.md)。
+
 ## 编译与烧录
 
 ### 编译

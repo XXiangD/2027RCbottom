@@ -23,7 +23,9 @@
 #include "spi.h"
 #include "tim.h"
 #include "usart.h"
-#include "usb_otg.h"
+#include "usb_device.h"
+#include "usbd_cdc_if.h"
+#include "../application/host_comm.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -107,7 +109,8 @@ int main(void)
   MX_CAN2_Init();
   MX_SPI1_Init();
   MX_TIM10_Init();
-  MX_USB_OTG_FS_PCD_Init();
+  host_comm_init();
+  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
 #if OPS_COMM_TEST_ONLY
     ops_comm_test_init();
@@ -135,6 +138,8 @@ int main(void)
           robot_control_tick(g_tick);
 #endif
       }
+
+      CDC_Poll_FS();
 
     /* USER CODE END WHILE */
 
