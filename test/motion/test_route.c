@@ -6,6 +6,7 @@
 #include "remote_control.h"
 #include "ops_positioning.h"
 #include "swerve_chassis.h"
+#include "swerve_module.h"
 #include "led_indicator.h"
 #include "imu_filter.h"
 #include "host_comm.h"
@@ -18,10 +19,12 @@
 /* HAL tick starts before the scheduler, as on the actual board. */
 static uint32_t now = 4000, zero_count, presteer_count, arm_started;
 static RC_ctrl_t rc;
-static uint8_t online = 1, stalled, manual, drive_limited;
+static uint8_t online = 1, stalled, manual, drive_limited, vision;
+volatile int32_t uart_x, uart_y;
+volatile host_comm_debug_t g_host_comm;
 static ops_position_t ops;
 volatile ops_link_stats_t g_ops_link;
-static float y, speed, command, accel_limit = 4000, peak;
+static float y, speed, command, accel_limit = MOTION_ACCEL_MM_S2, peak;
 static uint8_t reset_pending, protection;
 static uint32_t presteer_start;
 static float drive_scale=1, gain=1, manual_vx, manual_vy, manual_wz;
@@ -46,9 +49,11 @@ void swerve_chassis_init(void) {}
 void swerve_chassis_set_auto_protection(uint8_t enabled, uint32_t t)
 { (void)t; protection = enabled; }
 uint8_t swerve_chassis_feedback_ready(uint32_t t) { (void)t; return 1; }
+uint8_t swerve_chassis_steering_ready(uint8_t coarse) { (void)coarse; return 1; }
 uint8_t swerve_chassis_drive_limited(void) { return drive_limited; }
 uint8_t swerve_chassis_prepare_translation(float vx, float vy)
 {
+    if (vision) return 1;
     assert(fabsf(vy) < .001f);
     assert(g_auto_route.route_index < 2);
     assert(g_auto_route.route_index ? vx < 0 : vx > 0);
@@ -58,6 +63,10 @@ uint8_t swerve_chassis_prepare_translation(float vx, float vy)
 }
 void swerve_chassis_set_velocity(float vx, float vy, float wz)
 {
+    if (vision) {
+        manual_vx=vx; manual_vy=vy; manual_wz=wz;
+        return;
+    }
     if (manual) {
         assert(!protection);
         manual_vx=vx;manual_vy=vy;manual_wz=wz;
@@ -78,7 +87,70 @@ void led_set_running(void) {}
 void led_update(uint32_t t) { (void)t; }
 void sched_tick(uint32_t t) { (void)t; }
 void process_uart_queue(void) {}
-void uart_queue_send(const char *p, uint16_t n) { (void)p; (void)n; }
+static char last_reply[128];
+static unsigned diagnostic_targets, diagnostic_samples, diagnostic_states;
+static unsigned diagnostic_wheels, diagnostic_raw;
+static uint32_t diagnostic_first_sample;
+static uint32_t diagnostic_last_sample;
+static int diagnostic_sample_session = -1;
+static uint32_t diagnostic_state_mask;
+const swerve_module_state_t *swerve_module_get_state(uint8_t i)
+{
+    static const swerve_module_state_t state = {.wheel_speed=120, .target_speed=150, .drive_output=250};
+    return i < 4 ? &state : NULL;
+}
+void host_comm_send_diagnostic(const char *p, uint16_t n)
+{
+    assert(n < 128 && n == strlen(p));
+    int session;
+    unsigned stamp;
+    char kind;
+    assert(sscanf(p, "DIAG %c %d %u", &kind, &session, &stamp) == 3);
+    assert(stamp == now);
+    if (kind == 'T') ++diagnostic_targets;
+    if (kind == 'E') {
+        unsigned mode, state;
+        assert(sscanf(p, "DIAG E %d %u %u %u", &session, &stamp, &mode, &state) == 4);
+        assert(state <= POSITION_FAULT);
+        diagnostic_state_mask |= 1U << state;
+        ++diagnostic_states;
+    }
+    if (kind == 'D') {
+        if (session == diagnostic_sample_session) {
+            unsigned interval = stamp - diagnostic_first_sample < 500 ? 10 : 50;
+            assert(stamp - diagnostic_last_sample >= interval);
+        } else diagnostic_first_sample = stamp;
+        diagnostic_sample_session = session; diagnostic_last_sample = stamp;
+        ++diagnostic_samples;
+    }
+    if (kind == 'R') {
+        unsigned sample, sequence; long x, y, raw;
+        assert(sscanf(p, "DIAG R %d %u %u %u %ld %ld %ld",
+            &session, &stamp, &sample, &sequence, &x, &y, &raw) == 7);
+        assert(stamp - diagnostic_first_sample < 500);
+        ++diagnostic_raw;
+    }
+    if (kind == 'W') ++diagnostic_wheels;
+    if (kind == 'G') {
+        unsigned blockers; long raw, yaw;
+        assert(sscanf(p, "DIAG G %d %u %u %ld %ld",
+            &session, &stamp, &blockers, &raw, &yaw) == 5);
+        assert(blockers <= 63U);
+    }
+    if (kind == 'S') {
+        static unsigned last[4];
+        static int previous_session[4] = {-1,-1,-1,-1};
+        unsigned module; long measured, reference, output, integral;
+        assert(sscanf(p, "DIAG S %d %u %u %ld %ld %ld %ld",
+            &session, &stamp, &module, &measured, &reference, &output, &integral) == 7);
+        assert(module < 4);
+        if (previous_session[module] == session) assert(stamp - last[module] >= 50);
+        last[module] = stamp; previous_session[module] = session;
+    }
+}
+void uart_queue_send(const char *p, uint16_t n) {
+    assert(n < sizeof last_reply); memcpy(last_reply,p,n); last_reply[n]=0;
+}
 void kalman_filter_accel(float a, float *v, float *b, int axis)
 { (void)a; (void)v; (void)b; (void)axis; }
 
@@ -91,7 +163,7 @@ static void tick(void)
     }
     robot_control_tick(now - 4000);
     float dv = (gain*command-speed) * .001f/.08f;
-    float limit = (speed*dv >= 0 ? accel_limit : 4000) * .001f;
+    float limit = (speed*dv >= 0 ? accel_limit : MOTION_BRAKE_MM_S2) * .001f;
     drive_limited = fabsf(dv) > limit;
     speed += fmaxf(-limit, fminf(limit,dv));
     if (stalled) speed = 0;
@@ -137,9 +209,104 @@ static void test_manual(void)
     puts("manual yaw swapped both ways; translation, deadband and scale 0/1/2 unchanged");
 }
 
+static void send_coordinate(int32_t forward, int32_t left)
+{
+    uart_y = forward; uart_x = left;
+    ++g_host_comm.valid_lines;
+    g_host_comm.last_frame_ms = now;
+}
+
+static void test_vision(void)
+{
+    vision = 1;
+    rc.rc.s[0] = rc.rc.s[1] = RC_SW_UP;
+    robot_control_init(); robot_control_start();
+    send_coordinate(120, 80);
+    ticks(16500);
+    assert(g_auto_route.mode == 3 && g_auto_route.ops_ready);
+    rc.rc.s[1] = RC_SW_MID; ticks(20);
+    assert(g_auto_route.mode == 1);
+    rc.rc.s[1] = RC_SW_UP; ticks(50);
+    assert(g_auto_route.mode == 4 && protection);
+    assert(g_auto_route.state == AUTO_ROUTE_WAIT_COMMAND); // ignore old USB data
+    send_coordinate(120, 80); ticks(1);
+    assert(g_position_debug.state == POSITION_MOVING);
+    ticks(149);
+    assert(g_auto_route.target[0] == -800 && g_auto_route.target[1] == 1200);
+    assert(manual_vx > 0 && manual_vy > 0); // forward + left in body frame
+    send_coordinate(500, 100); ticks(20);
+    assert(g_auto_route.target[0] == -800 && g_auto_route.target[1] == 1200);
+    online = 0; ticks(20);
+    assert(g_auto_route.mode == 3);
+    online = 1; ticks(20);
+    assert(g_auto_route.mode == 3); // reconnect must not rearm
+    rc.rc.s[0] = RC_SW_MID; ticks(20);
+    rc.rc.s[0] = RC_SW_UP; ticks(20);
+    assert(g_auto_route.state == AUTO_ROUTE_WAIT_COMMAND);
+    send_coordinate(0, 0); ticks(300);
+    assert(g_auto_route.state == AUTO_ROUTE_COMPLETE);
+    send_coordinate(120, 80); ticks(20);
+    assert(g_auto_route.state == AUTO_ROUTE_COMPLETE && manual_vx == 0 && manual_vy == 0);
+    rc.rc.s[0] = RC_SW_MID; ticks(20);
+    rc.rc.s[0] = RC_SW_UP; ticks(20);
+    send_coordinate(INT32_MAX, INT32_MIN); ticks(20);
+    assert(g_auto_route.state == AUTO_ROUTE_MOTION_FAULT);
+    assert(manual_vx == 0 && manual_vy == 0);
+    // A nonzero heading rotates body-relative forward/left into OPS coordinates.
+    rc.rc.s[0] = RC_SW_MID; ticks(20);
+    rc.rc.s[0] = RC_SW_UP; ticks(20);
+    ops.angle = 90; send_coordinate(20, -80); tick();
+    assert(fabsf(g_auto_route.target[0] + 200) < .01f);
+    assert(fabsf(g_auto_route.target[1] - 800) < .01f);
+    puts("vision: RC arming, stale/repeated commands, body axes, completion, reconnect and bounds passed");
+}
+
+static void test_rolling(void)
+{
+    vision = 1;
+    rc.rc.s[0] = RC_SW_MID; rc.rc.s[1] = RC_SW_UP;
+    robot_control_init(); robot_control_start(); ticks(16500);
+    int32_t request[5] = {42};
+    robot_control_host_packet(2, request);
+    assert(strstr(last_reply, "POSE 42 "));
+    int32_t target[5] = {1, 1, 1200, 800, 0};
+    robot_control_host_packet(3,target); assert(strstr(last_reply,"not_armed"));
+    rc.rc.s[0]=RC_SW_UP; ticks(20);
+    target[0]=99; robot_control_host_packet(3,target); assert(strstr(last_reply,"session_or_sequence"));
+    target[0]=1; robot_control_host_packet(3,target); assert(strstr(last_reply,"ACCEPTED early"));
+    assert(diagnostic_targets == 1);
+    ticks(150);
+    assert(diagnostic_samples >= 14 && diagnostic_wheels == diagnostic_samples * 4);
+    assert(diagnostic_raw == diagnostic_samples);
+    assert(diagnostic_state_mask & (1U << POSITION_WAIT_FEEDBACK));
+    assert(diagnostic_state_mask & (1U << POSITION_MOVING));
+    assert(g_auto_route.target[0]==-800 && g_auto_route.target[1]==1200);
+    robot_control_host_packet(3,target); assert(strstr(last_reply,"session_or_sequence"));
+    target[1]=2; target[2]=7000; target[4]=1;
+    robot_control_host_packet(3,target); assert(strstr(last_reply,"bounds"));
+    target[2]=2200; robot_control_host_packet(3,target); assert(strstr(last_reply,"correction_jump"));
+    target[2]=1400; target[3]=600;
+    robot_control_host_packet(3,target); assert(strstr(last_reply,"CORRECTED final"));
+    assert(diagnostic_targets == 2);
+    assert(g_auto_route.target[0]==-600 && g_auto_route.target[1]==1400);
+    assert(!position_controller_faulted());
+    target[1]=3; target[2]=1500; robot_control_host_packet(3,target); assert(strstr(last_reply,"locked"));
+    rc.rc.s[0]=RC_SW_MID; ticks(20); rc.rc.s[0]=RC_SW_UP; ticks(20);
+    robot_control_host_packet(3,target); assert(strstr(last_reply,"session_or_sequence"));
+    target[0]=2; target[1]=1; target[2]=target[3]=target[4]=0;
+    robot_control_host_packet(3,target); assert(strstr(last_reply,"ACCEPTED early"));
+    ticks(1600);
+    target[1]=2; target[2]=100; target[4]=1;
+    robot_control_host_packet(3,target); assert(strstr(last_reply,"correction_window"));
+    assert(g_auto_route.target[1]==0);
+    online=0; ticks(20); robot_control_host_packet(3,target); assert(strstr(last_reply,"not_armed"));
+    puts("rolling vision: OPS, arming/session/sequence, absolute correction, bounds/window/final lock passed");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+    if (!strcmp(argv[1], "rolling")) { test_rolling(); return 0; }
+    if (!strcmp(argv[1], "vision")) { test_vision(); return 0; }
     if (!strcmp(argv[1], "manual")) { test_manual(); return 0; }
     if (!strcmp(argv[1], "low-gain")) gain=.75f;
     if (!strcmp(argv[1], "half-gain")) gain=.5f;

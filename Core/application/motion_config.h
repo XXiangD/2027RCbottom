@@ -37,6 +37,12 @@
 /* Stop-distance prediction reserves 25% deceleration authority. */
 #define MOTION_STOP_BRAKE_MM_S2        3000.0f
 #define MOTION_JERK_MM_S3              20000.0f
+/* Aligned vision launch only: reach the existing acceleration ceiling sooner.
+ * Brake prediction and braking retain the conservative ordinary jerk. */
+#ifndef MOTION_VISION_LAUNCH_JERK_MM_S3
+#define MOTION_VISION_LAUNCH_JERK_MM_S3 60000.0f
+#endif
+#define MOTION_VISION_LAUNCH_MS         200U
 #define MOTION_LATERAL_ACCEL_MM_S2      200.0f
 #define MOTION_LATERAL_JERK_MM_S3       750.0f
 #define MOTION_LATERAL_SPEED_MM_S       120.0f
@@ -44,6 +50,10 @@
 #define MOTION_POSITION_TOL_MM          40.0f
 #define MOTION_STOP_SPEED_MM_S          30.0f
 #define MOTION_SETTLE_MS                100U
+#define MOTION_START_SETTLE_MS          100U
+/* Vision-only pre-steer qualification and creep reference before full alignment. */
+#define MOTION_VISION_START_SETTLE_MS    20U
+#define MOTION_VISION_CREEP_MM_S        150.0f
 /* Provisional actuator + transport + estimator delay budget.
  * Sample age is also included explicitly; no claim of a formal safety bound. */
 #define MOTION_RESPONSE_DELAY_S        0.200f
@@ -57,6 +67,9 @@
 /* Keep the velocity reference close to OPS during acceleration, before the
  * hard tracking fault. This is NOT a wheel slip detector or brake estimator. */
 #define MOTION_SPEED_LEAD_MM_S         300.0f
+/* Vision-only launch headroom above measured OPS speed. Physical gain must
+ * be measured; acceleration, braking, current and fault limits still apply. */
+#define MOTION_VISION_SPEED_LEAD_MM_S  480.0f
 #define MOTION_STALL_COMMAND_MM_S      150.0f
 #define MOTION_STALL_PROGRESS_MM        10.0f
 #define MOTION_STALL_WINDOW_MS          500U
@@ -84,7 +97,7 @@
  * These are commissioning placeholders; torque/traction must be measured.
  * Feedforward gains are CURRENT-command units: do NOT copy voltage kS/kV/kA. */
 #define MOTION_DRIVE_CURRENT_LIMIT      5000.0f
-#define MOTION_DRIVE_CURRENT_SLEW_S     20000.0f
+#define MOTION_DRIVE_CURRENT_SLEW_S     40000.0f
 #define MOTION_DRIVE_KS                 0.0f
 #define MOTION_DRIVE_KV                 0.0f  /* CAN units / rotor rpm */
 #define MOTION_DRIVE_KA                 0.0f  /* CAN units / (rotor rpm/s) */

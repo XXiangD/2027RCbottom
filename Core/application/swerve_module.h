@@ -35,6 +35,9 @@ typedef struct {
     int16_t steer_output; // 本拍 GM6020 输出
     int16_t drive_output; // 本拍 M3508 输出
     uint8_t drive_limited; // automatic current/slew saturation in error direction
+    uint8_t drive_limit_flags; // diagnostic: bit0=current clamp, bit1=slew clamp
+    float effective_speed; // target after steering attenuation, rotor rpm
+    float steer_speed, steer_speed_ref, steer_integral; // diagnostic, normalized rpm / PID units
 } swerve_module_state_t;
 
 /* Auto-only current/traction guard; manual PID behavior is unchanged. */

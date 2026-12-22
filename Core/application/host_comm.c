@@ -2,6 +2,7 @@
 #include "host_protocol.h"
 #include "main.h"
 #include "usbd_cdc_if.h"
+#include "robot_control.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -56,6 +57,16 @@ void process_uart_queue(void)
     }
     __set_PRIMASK(mask);
 }
+void host_comm_send_diagnostic(const char *data, uint16_t length)
+{
+    if (!data || !length || length >= sizeof(tx_queue[0].data)) return;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    uint16_t used = (tx_head + TX_QUEUE_SIZE - tx_tail) % TX_QUEUE_SIZE;
+    if (used < 8U) uart_queue_send(data, length);
+    else ++g_host_comm.tx_dropped;
+    __set_PRIMASK(mask);
+}
 static void line_received(void *context, int valid, int32_t y, int32_t x)
 {
     (void)context;
@@ -76,8 +87,13 @@ static void line_received(void *context, int valid, int32_t y, int32_t x)
         uart_queue_send(error, sizeof(error) - 1U);
     }
 }
+static void packet_received(void *context, int kind, const int32_t values[5])
+{
+    if (kind == 2 || kind == 3) robot_control_host_packet(kind, values);
+    else line_received(context, kind == 1, values[0], values[1]);
+}
 void host_comm_receive(const uint8_t *data, uint32_t length)
 {
     g_host_comm.rx_bytes += length;
-    host_parser_feed(&parser, data, length, line_received, NULL);
+    host_parser_feed_packets(&parser, data, length, packet_received, NULL);
 }

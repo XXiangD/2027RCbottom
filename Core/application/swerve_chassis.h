@@ -22,6 +22,8 @@ uint8_t swerve_chassis_feedback_ready(uint32_t now_ms);
 uint8_t swerve_chassis_drive_limited(void);
 /* Zero drive speed, point modules along body-frame translation; 1 = aligned. */
 uint8_t swerve_chassis_prepare_translation(float vx, float vy);
+/* Read current optimized targets without changing wheel commands: 5 or 15 deg. */
+uint8_t swerve_chassis_steering_ready(uint8_t coarse);
 
 /* 底盘速度(归一化 [-1, 1])：vx 前后，vy 左右(左正)，wz 旋转(逆时针正)。
  * 全为 0 时舵向保持当前角度、轮速为 0。 */

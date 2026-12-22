@@ -60,3 +60,32 @@ void host_parser_feed(host_parser_t *parser, const uint8_t *data, size_t length,
         }
     }
 }
+
+void host_parser_feed_packets(host_parser_t *parser, const uint8_t *data, size_t length,
+                              host_packet_callback_t callback, void *context)
+{
+    for (size_t i = 0; i < length; ++i) {
+        if (data[i] == '\n') {
+            if (parser->used || parser->dropping) {
+                int32_t values[5] = {0};
+                size_t n = parser->used, pos = 0;
+                if (n && parser->line[n - 1] == '\r') --n;
+                int kind = 1, count = 2, valid = !parser->dropping;
+                if (n >= 2 && parser->line[1] == ',') {
+                    if (parser->line[0] == 'P') { kind = 2; count = 1; pos = 2; }
+                    if (parser->line[0] == 'T') { kind = 3; count = 5; pos = 2; }
+                }
+                for (int k = 0; valid && k < count; ++k) {
+                    if (k && (pos == n || parser->line[pos++] != ',')) valid = 0;
+                    if (valid && !integer(parser->line, n, &pos, &values[k])) valid = 0;
+                }
+                callback(context, valid && pos == n ? kind : 0, values);
+            }
+            host_parser_reset(parser);
+        } else if (!parser->dropping) {
+            if (parser->used < sizeof(parser->line) - 1U)
+                parser->line[parser->used++] = (char)data[i];
+            else parser->dropping = 1;
+        }
+    }
+}

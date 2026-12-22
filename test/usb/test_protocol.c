@@ -6,6 +6,28 @@
 typedef struct { int valid; int32_t y, x; } result_t;
 static result_t results[64];
 static size_t count;
+static int packet_kind;
+static int32_t packet_values[5];
+static void packet(void *context, int kind, const int32_t values[5])
+{ (void)context; packet_kind = kind; memcpy(packet_values, values, sizeof packet_values); ++count; }
+static void test_packets(void)
+{
+    const char *lines[] = {"P,42\n", "T,12,2,1200,-800,1\r\n", "120,80\n",
+                          "T,1,2,2147483648,0,1\n", "T,1,2,3,4,1junk\n", "P,1,2\n"};
+    for (size_t i = 0; i < sizeof lines / sizeof *lines; ++i) {
+        for (size_t split = 1; split <= strlen(lines[i]); ++split) {
+            host_parser_t p = {0}; count = 0;
+            for (size_t j = 0; j < strlen(lines[i]); j += split) {
+                size_t n = strlen(lines[i]) - j; if (n > split) n = split;
+                host_parser_feed_packets(&p, (const uint8_t *)lines[i] + j, n, packet, NULL);
+            }
+            assert(count == 1);
+            assert(packet_kind == (i == 0 ? 2 : i == 1 ? 3 : i == 2 ? 1 : 0));
+            if (i == 1) assert(packet_values[0] == 12 && packet_values[2] == 1200 && packet_values[3] == -800);
+        }
+    }
+    puts("OPS/target packet splitting, strict arity and overflow passed");
+}
 static void collect(void *context, int valid, int32_t y, int32_t x)
 {
     (void)context;
@@ -17,6 +39,7 @@ static void feed(host_parser_t *parser, const char *text)
 
 int main(void)
 {
+    test_packets();
     const char stream[] = "120,80\n-7,+12\r\n 2147483647 , -2147483648 \n";
     for (size_t chunk = 1; chunk <= sizeof(stream); ++chunk) {
         host_parser_t p = {0};

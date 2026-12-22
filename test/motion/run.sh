@@ -29,3 +29,5 @@ cc -std=c11 "${MOTION_TEST_OPT:--O2}" -Wall -Wextra -Werror \
 "$bin" low-gain
 "$bin" half-gain
 "$bin" manual
+"$bin" vision
+"$bin" rolling

@@ -24,6 +24,7 @@ typedef struct {
     uint32_t sample_ms, sequence;
     uint8_t valid;
     uint8_t actuators_valid, steering_ready;
+    uint8_t steering_coarse_ready; /* all modules within 15 degrees */
     uint8_t drive_limited; /* previous inner-loop current/slew saturation */
 } position_feedback_t;
 
@@ -37,6 +38,9 @@ typedef struct {
     float tracking_error_mm_s, speed_reference_cap_mm_s;
     float speed_trim, drive_reference_mm_s; /* latter is rotor-equivalent, NOT OPS speed */
     uint8_t drive_limited;
+    /* WAIT blockers: steering=1, no velocity=2, speed=4, yaw=8,
+     * settling=16, fault=32. Zero outside WAIT; observational only. */
+    uint8_t startup_blockers;
     uint32_t sample_age_ms, elapsed_ms;
 } position_debug_t;
 extern volatile position_debug_t g_position_debug;
@@ -52,7 +56,14 @@ extern volatile position_fault_snapshot_t g_position_fault;
 void position_controller_init(void);
 /* Explicit re-arm only while stopped. A fault never clears on fresh OPS data. */
 void position_controller_reset(void);
+/* Select vision launch response only while idle, after explicit RC re-arm. */
+void position_controller_use_vision_profile(void);
+/* Observe standstill while vision is armed without issuing any motion. */
+void position_controller_prepare(const position_feedback_t *feedback, uint32_t now_ms);
 void position_controller_set_target(float x, float y, float angle);
+/* Vision correction: brake on the current axis, then replan only at rest.
+ * Does not clear faults or reset the segment watchdog during braking. */
+uint8_t position_controller_retarget(float x, float y, float angle);
 void position_controller_update(const position_feedback_t *feedback, uint32_t now_ms,
                                 float *vx_out, float *vy_out, float *wz_out);
 uint8_t position_controller_reached(void);

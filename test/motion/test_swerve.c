@@ -2,6 +2,7 @@
 #include "swerve_module.h"
 #include "CAN_receive.h"
 #include "motion_config.h"
+#include "diagnostic_event.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -19,6 +20,20 @@ static void refresh(void)
 }
 int main(void)
 {
+    /* Sustained state chatter must not become 1kHz USB logging. */
+    uint32_t signature = 4U | (2U << 4), sent_ms = 0;
+    unsigned events = 0;
+    for (unsigned t = 1; t <= 1000; ++t) {
+        uint32_t next = 4U | ((t % 2 ? 3U : 2U) << 4);
+        if (diagnostic_event_due(signature, next, t - sent_ms)) {
+            ++events; signature = next; sent_ms = t;
+        }
+    }
+    assert(events <= 20 && events >= 19);
+    assert(diagnostic_event_due(signature, 4U | (6U << 4) | (14U << 12), 0));
+    assert(diagnostic_event_due(4U | (1U << 4), 4U | (2U << 4), 0));
+    assert(diagnostic_event_due(signature, signature | (1U << 10), 0));
+    assert(!diagnostic_event_due(signature, signature, 100));
     const uint16_t zero[]={5444,5,6666,6792};
     for (unsigned i=0;i<4;++i) {
         drives[i].rx_cnt=steers[i].rx_cnt=1;steers[i].ecd=zero[i];
@@ -28,6 +43,17 @@ int main(void)
     assert(swerve_chassis_feedback_ready(now));
     assert(swerve_chassis_prepare_translation(1000,0));
     assert(!swerve_chassis_prepare_translation(0,1000));
+    assert(!swerve_chassis_steering_ready(1));
+    /* Check all four modules and optimized angles at both launch thresholds. */
+    assert(!swerve_chassis_prepare_translation(cosf(.174532925f),sinf(.174532925f)));
+    assert(swerve_chassis_steering_ready(1)); /* 10 degrees */
+    assert(!swerve_chassis_steering_ready(0));
+    assert(!swerve_chassis_prepare_translation(cosf(.27925268f),sinf(.27925268f)));
+    assert(!swerve_chassis_steering_ready(1)); /* 16 degrees */
+    assert(swerve_chassis_prepare_translation(cosf(.06981317f),sinf(.06981317f)));
+    assert(swerve_chassis_steering_ready(1)); /* 4 degrees */
+    assert(swerve_chassis_prepare_translation(-1,0)); /* optimized reversal */
+    assert(swerve_chassis_steering_ready(1));
     /* Same maximum target rpm as manual multiplier=2, current cap unchanged. */
     swerve_chassis_set_drive_scale(2);
     swerve_chassis_set_auto_protection(0,now);
@@ -45,6 +71,9 @@ int main(void)
         assert(swerve_chassis_drive_limited());
         for (unsigned i=0;i<4;++i) {
             float current=swerve_module_get_state(i)->drive_output;
+            assert(swerve_module_get_state(i)->drive_limit_flags & 1U);
+            if (now == 1) assert(swerve_module_get_state(i)->drive_limit_flags & 2U);
+            assert(swerve_module_get_state(i)->effective_speed == 12000);
             assert(fabsf(current)<=MOTION_DRIVE_CURRENT_LIMIT);
             assert(fabsf(current-previous[i])<=MOTION_DRIVE_CURRENT_SLEW_S*.001f+1);
             previous[i]=current;
@@ -65,6 +94,7 @@ int main(void)
     refresh();swerve_chassis_update();
     /* Standstill releases brake torque immediately: explicit slew exception. */
     for(unsigned i=0;i<4;++i) assert(swerve_module_get_state(i)->drive_output==0);
+    for(unsigned i=0;i<4;++i) assert(swerve_module_get_state(i)->drive_limit_flags==0);
     assert(!swerve_chassis_drive_limited());
     /* Freshness, not merely rx_cnt!=0. */
     now+=100;

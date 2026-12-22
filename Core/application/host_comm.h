@@ -2,7 +2,7 @@
 #define HOST_COMM_H
 #include <stdint.h>
 /* USB: out_x,out_y\n -> uart_y,uart_x (legacy mapping). USART1 stays on OPS.
- * Coordinates do not change the current manual/OPS route controller. */
+ * Vision mode consumes these as forward_cm,left_cm after explicit RC arming. */
 extern volatile int32_t uart_x;
 extern volatile int32_t uart_y;
 typedef struct {
@@ -14,5 +14,7 @@ void host_comm_receive(const uint8_t *data, uint32_t length);
 void host_comm_reset_session(void);
 /* Existing application API names; transport is now USB CDC. */
 void uart_queue_send(const char *data, uint16_t length);
+/* Best effort telemetry; reserve queue capacity for command/pose replies. */
+void host_comm_send_diagnostic(const char *data, uint16_t length);
 void process_uart_queue(void);
 #endif

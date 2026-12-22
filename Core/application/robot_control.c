@@ -17,9 +17,11 @@
 #include "imu_filter.h"
 #include "host_comm.h"
 #include "swerve_chassis.h"
+#include "swerve_module.h"
 #include "ops_positioning.h"
 #include "position_controller.h"
 #include "motion_config.h"
+#include "diagnostic_event.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -41,9 +43,18 @@ typedef struct {
 static const RC_ctrl_t *rc_ctrl_point;               // 遥控器数据指针
 static uint32_t current_time_stamp;
 
-// 右拨杆：1=遥控、2=自动、3=失能。上电/重连不会直接启动自动路线。
+// 1=遥控、2=OPS路线、3=失能、4=视觉相对位移。自动模式均需拨杆边沿使能。
 static int control_mode = 3;
-static char rc_sw_last;
+static char rc_sw_last, rc_left_last;
+static uint32_t vision_frame_at_entry;
+static int32_t vision_session, vision_sequence;
+static uint8_t vision_stream, vision_final;
+static uint32_t vision_started_ms;
+static float vision_first_x, vision_first_y;
+static uint8_t diagnostic_steering = 2; /* 0/1 during pre-steer, 2 = not checked */
+#define VISION_CORRECTION_WINDOW_MS 1500U
+#define VISION_MAX_CORRECTION_MM 800.0f
+#define VISION_COMMAND_MAX_AGE_MS 250U
 static uint8_t rc_online_last;
 
 #define OPS_BOOT_WAIT_MS       16000U
@@ -182,27 +193,43 @@ static void remote_update(void)
     }
 
     char s = rc_ctrl_point->rc.s[0];
-    // 上电或重连：同步拨杆状态。上档直接进遥控；下档不直接进自动，需重新拨一次
+    char left = rc_ctrl_point->rc.s[1];
+    // 上电/重连时两拨杆都在上档也不自动起步，必须重新拨入。
     if (!rc_online_last) {
         rc_online_last = 1;
         rc_sw_last = s;
-        control_mode = (s == RC_SW_UP) ? 1 : 3;
+        rc_left_last = left;
+        control_mode = (s == RC_SW_UP && left != RC_SW_UP) ? 1 : 3;
         return;
     }
 
-    if (s != rc_sw_last) {
-        if (s == RC_SW_UP) {
+    uint8_t right_changed = s != rc_sw_last;
+    uint8_t left_changed = left != rc_left_last;
+    if (right_changed || (s == RC_SW_UP && left_changed)) {
+        g_auto_route.state = AUTO_ROUTE_IDLE;
+        if (s == RC_SW_UP && left == RC_SW_UP) {
+            control_mode = 3;
+            if (ops_zeroed) {
+                position_controller_reset();
+                position_controller_use_vision_profile();
+                vision_frame_at_entry = g_host_comm.valid_lines;
+                vision_session = vision_session == INT32_MAX ? 1 : vision_session + 1;
+                vision_sequence = 0;
+                vision_stream = vision_final = 0;
+                g_auto_route.state = AUTO_ROUTE_WAIT_COMMAND;
+                control_mode = 4;
+            }
+        } else if (s == RC_SW_UP) {
             control_mode = 1;
-            g_auto_route.state = AUTO_ROUTE_IDLE;
         } else if (s == RC_SW_DOWN && ops_zeroed) {
             auto_mode_enter();
             control_mode = 2;
         } else {
             control_mode = 3;
-            g_auto_route.state = AUTO_ROUTE_IDLE;
         }
-        rc_sw_last = s;
     }
+    rc_sw_last = s;
+    rc_left_last = left;
 }
 
 // OPS 上电需要静止初始化。仅在失能时做初始归零，确认后绿闪。
@@ -326,15 +353,257 @@ static void auto_chassis_update(void)
         float h = MOTION_ANGLE_SIGN * pos.angle * 0.01745329252f;
         feedback.steering_ready = swerve_chassis_prepare_translation(
             -dx * sinf(h) + dy * cosf(h), -dx * cosf(h) - dy * sinf(h));
+        diagnostic_steering = feedback.steering_ready;
+    }
+    if (control_mode == 4) {
+        feedback.steering_ready = swerve_chassis_steering_ready(0);
+        feedback.steering_coarse_ready = swerve_chassis_steering_ready(1);
+        diagnostic_steering = feedback.steering_ready;
     }
     float vx, vy, wz;
     /* OPS timestamps use HAL tick, not the separate TIM6 scheduler epoch. */
     position_controller_update(&feedback, HAL_GetTick(), &vx, &vy, &wz);
     if (position_controller_faulted()) g_auto_route.state = AUTO_ROUTE_MOTION_FAULT;
-    else route_update(&pos);
+    else if (control_mode == 4) {
+        if (position_controller_reached()) {
+            g_auto_route.state = AUTO_ROUTE_COMPLETE;
+            static const char done[] = "VISION DONE\r\n";
+            uart_queue_send(done, sizeof(done) - 1U);
+        }
+    } else route_update(&pos);
     /* Do not overwrite the zero-speed pre-steer target while still waiting. */
     if (g_position_debug.state != POSITION_WAIT_FEEDBACK)
         swerve_chassis_set_velocity(vx, vy, wz);
+}
+
+/* 传统两数协议每次拨入只执行一条；绝对坐标修正经独立的 T 处理入口。
+ * 主控制与 CDC_Poll_FS 都在 main 前台运行，读取坐标不会与解析并发。 */
+static void vision_chassis_update(void)
+{
+    if (g_auto_route.state == AUTO_ROUTE_WAIT_COMMAND) {
+        swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
+        ops_position_t pos;
+        ops_copy_position(&pos);
+        uint32_t now = HAL_GetTick();
+        position_feedback_t idle_feedback = {
+            .x=pos.x, .y=pos.y, .angle=pos.angle, .angular_rate=pos.angular_rate,
+            .sample_ms=pos.sample_ms, .sequence=pos.sequence, .valid=pos.valid,
+            .actuators_valid=swerve_chassis_feedback_ready(now)
+        };
+        position_controller_prepare(&idle_feedback, now);
+        if (g_host_comm.valid_lines == vision_frame_at_entry) return;
+        vision_frame_at_entry = g_host_comm.valid_lines;
+        if (now - g_host_comm.last_frame_ms > VISION_COMMAND_MAX_AGE_MS ||
+            !pos.valid || now - pos.sample_ms > MOTION_FEEDBACK_TIMEOUT_MS) return;
+
+        // 输入单位 cm：第一值前为正，第二值左为正；OPS X右、Y前，单位mm。
+        float forward = (float)uart_y * 10.0f;
+        float left = (float)uart_x * 10.0f;
+        float h = MOTION_ANGLE_SIGN * pos.angle * 0.01745329252f;
+        float x = pos.x - left * cosf(h) - forward * sinf(h);
+        float y = pos.y - left * sinf(h) + forward * cosf(h);
+        g_auto_route.target[0] = x;
+        g_auto_route.target[1] = y;
+        g_auto_route.target[2] = pos.angle;
+        position_controller_set_target(x, y, pos.angle);
+        vision_final = 1; /* Legacy relative command is still one-shot. */
+        g_auto_route.state = AUTO_ROUTE_MOVING;
+        const char *reply = position_controller_faulted() ?
+            "VISION REJECTED\r\n" : "VISION ACCEPTED\r\n";
+        uart_queue_send(reply, (uint16_t)strlen(reply));
+    }
+    auto_chassis_update();
+}
+
+void robot_control_host_packet(int kind, const int32_t v[5])
+{
+    ops_position_t pos;
+    ops_copy_position(&pos);
+    uint32_t now = HAL_GetTick();
+    uint32_t age = now - pos.sample_ms;
+    uint8_t pose_ready = ops_zeroed && pos.valid && age <= MOTION_FEEDBACK_TIMEOUT_MS;
+    char reply[128];
+    if (kind == 2) {
+        if (v[0] <= 0) return;
+        /* Integer telemetry: OPS X-right/Y-forward mm, heading millidegrees. */
+        int stage = vision_final ? 2 : (vision_stream ? 1 : 0);
+        if (vision_stream && now - vision_started_ms > VISION_CORRECTION_WINDOW_MS) stage = 3;
+        int n = snprintf(reply, sizeof(reply), "POSE %ld %lu %ld %ld %ld %u %d %ld %d\r\n",
+            (long)v[0], (unsigned long)(age > 10000U ? 10000U : age),
+            (long)pos.x, (long)pos.y, (long)(pos.angle * 1000.0f),
+            pose_ready, control_mode, (long)vision_session, stage);
+        uart_queue_send(reply, (uint16_t)n);
+        return;
+    }
+    if (kind != 3) return;
+    const char *status = "REJECTED";
+    const char *reason = "not_armed";
+    /* Absolute coordinates in OPS-derived forward/left world axes, mm. */
+    float x = -(float)v[3], y = (float)v[2];
+    const RC_ctrl_t *rc = get_remote_control_point();
+    if (control_mode != 4 || !remote_control_is_online() || !rc ||
+        rc->rc.s[0] != RC_SW_UP || rc->rc.s[1] != RC_SW_UP) goto reply_target;
+    reason = "session_or_sequence";
+    if (v[0] != vision_session || v[1] <= vision_sequence || v[1] <= 0) goto reply_target;
+    reason = "invalid_or_stale_pose";
+    if ((v[4] != 0 && v[4] != 1) || !pose_ready) goto reply_target;
+    reason = "bounds";
+    if (x < MOTION_FIELD_X_MIN_MM || x > MOTION_FIELD_X_MAX_MM ||
+        y < MOTION_FIELD_Y_MIN_MM || y > MOTION_FIELD_Y_MAX_MM) goto reply_target;
+    reason = "locked";
+    if (vision_final || position_controller_faulted()) goto reply_target;
+    if (!vision_stream) {
+        if (g_auto_route.state != AUTO_ROUTE_WAIT_COMMAND) goto reply_target;
+        position_controller_set_target(x, y, pos.angle);
+        if (position_controller_faulted()) goto reply_target;
+        vision_stream = 1;
+        vision_started_ms = now;
+        vision_first_x = x; vision_first_y = y;
+        g_auto_route.target[2] = pos.angle;
+        status = "ACCEPTED";
+    } else {
+        reason = "correction_window";
+        if (!v[4] || now - vision_started_ms > VISION_CORRECTION_WINDOW_MS) goto reply_target;
+        reason = "correction_jump";
+        if (hypotf(x - vision_first_x, y - vision_first_y) > VISION_MAX_CORRECTION_MM) goto reply_target;
+        reason = "controller";
+        if (!position_controller_retarget(x, y, g_auto_route.target[2])) goto reply_target;
+        status = "CORRECTED";
+    }
+    vision_sequence = v[1];
+    vision_final = (uint8_t)v[4];
+    g_auto_route.target[0] = x; g_auto_route.target[1] = y;
+    g_auto_route.state = AUTO_ROUTE_MOVING;
+    reason = v[4] ? "final" : "early";
+reply_target:
+    {
+        int n = snprintf(reply, sizeof(reply), "TARGET %ld %ld %s %s\r\n",
+                         (long)v[0], (long)v[1], status, reason);
+        uart_queue_send(reply, (uint16_t)n);
+        if (strcmp(status, "REJECTED") != 0) {
+            n = snprintf(reply, sizeof(reply), "DIAG T %ld %lu %ld %s %s %ld %ld\r\n",
+                (long)vision_session, (unsigned long)now, (long)vision_sequence,
+                status, reason, (long)v[2], (long)v[3]);
+            if (n > 0 && n < (int)sizeof(reply)) host_comm_send_diagnostic(reply, (uint16_t)n);
+        }
+    }
+}
+
+/* Read-only, foreground diagnostics. No changes to controller timing/targets.
+ * E: session,tick,mode,state,steer(2=unchecked),moving,fault.
+ * D: session,tick,cmd,measured,accel,remaining,cap,drive_ref,age,limited,dropped.
+ * W: session,tick,module,measured_rpm,target_rpm,current_command,limited.
+ * X: session,tick,OPS_x,OPS_y,OPS_sequence. All times use HAL tick. */
+static long diagnostic_integer(float value)
+{
+    if (!isfinite(value)) return 0;
+    return (long)fmaxf(-9999999.0f, fminf(9999999.0f, value));
+}
+static void vision_diagnostics(void)
+{
+    static int32_t session = -1;
+    static uint32_t last_ms, last_sequence, last_event_ms, last_steer_ms, signature = UINT32_MAX;
+    static uint8_t active, moving, moving_frames, capture_started;
+    static uint32_t capture_start_ms;
+    uint32_t now = HAL_GetTick();
+    if (control_mode != 4 && !active) return;
+    if (session != vision_session) {
+        session = vision_session;
+        signature = UINT32_MAX;
+        moving = moving_frames = capture_started = 0;
+        last_sequence = UINT32_MAX;
+        last_ms = now - 50U;
+        last_steer_ms = now - 50U;
+    }
+    ops_position_t p;
+    ops_copy_position(&p);
+    float speed = hypotf(g_position_debug.measured_vx, g_position_debug.measured_vy);
+    if (p.sequence != last_sequence) {
+        last_sequence = p.sequence;
+        if (control_mode == 4 && g_position_debug.state != POSITION_IDLE &&
+            p.valid && now - p.sample_ms <= MOTION_FEEDBACK_TIMEOUT_MS && speed > 50.0f) {
+            if (moving_frames < 3) ++moving_frames;
+            if (moving_frames == 3) moving = 1;
+        } else moving_frames = 0;
+    }
+    uint32_t sig = (uint32_t)control_mode | ((uint32_t)g_position_debug.state << 4) |
+        ((uint32_t)diagnostic_steering << 8) | ((uint32_t)moving << 10) |
+        ((uint32_t)g_position_debug.fault << 12);
+    char line[128];
+    if (diagnostic_event_due(signature, sig, now - last_event_ms)) {
+        int n = snprintf(line, sizeof(line), "DIAG E %ld %lu %d %u %u %u %u\r\n",
+            (long)session, (unsigned long)now, control_mode, (unsigned)g_position_debug.state,
+            diagnostic_steering, moving, (unsigned)g_position_debug.fault);
+        if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
+        signature = sig;
+        last_event_ms = now;
+    }
+    active = control_mode == 4;
+    if (!active || g_position_debug.state == POSITION_IDLE) return;
+    /* A bounded startup burst; arming without a target does not consume it.
+     * Retargets do not restart the burst. Unsigned subtraction handles rollover. */
+    if (!capture_started) {
+        capture_started = 1;
+        capture_start_ms = now;
+    }
+    uint8_t fast_capture = now - capture_start_ms < 500U;
+    if (now - last_ms < (fast_capture ? 10U : 50U)) {
+        /* Offset this five-record burst from D/X/R/W. The diagnostic queue
+         * admits only eight records; appending S to the main burst loses data.
+         * 20 Hz per module, never on HOLD/FAULT, no increase to queue budget. */
+        if (g_position_debug.state != POSITION_HOLD && g_position_debug.state != POSITION_FAULT &&
+            now - last_ms >= 5U && now - last_steer_ms >= 50U) {
+            last_steer_ms = now;
+            int n = snprintf(line, sizeof(line), "DIAG G %ld %lu %u %ld %ld\r\n",
+                (long)session, (unsigned long)now, g_position_debug.startup_blockers,
+                diagnostic_integer(g_position_debug.raw_speed), diagnostic_integer(p.angular_rate * 1000.0f));
+            if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
+            for (uint8_t i = 0; i < 4; ++i) {
+                const swerve_module_state_t *m = swerve_module_get_state(i);
+                if (!m) continue;
+                n = snprintf(line, sizeof(line), "DIAG S %ld %lu %u %ld %ld %d %ld\r\n",
+                    (long)session, (unsigned long)now, i,
+                    diagnostic_integer(m->steer_speed), diagnostic_integer(m->steer_speed_ref),
+                    m->steer_output, diagnostic_integer(m->steer_integral));
+                if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
+            }
+        }
+        return;
+    }
+    /* Stop periodic logging after HOLD/FAULT; their transitions remain above. */
+    if (g_position_debug.state == POSITION_HOLD || g_position_debug.state == POSITION_FAULT) return;
+    last_ms = now;
+    int n = snprintf(line, sizeof(line), "DIAG D %ld %lu %ld %ld %ld %ld %ld %ld %lu %u %lu\r\n",
+        (long)session, (unsigned long)now, diagnostic_integer(g_position_debug.command_speed),
+        diagnostic_integer(speed), diagnostic_integer(g_position_debug.command_accel),
+        diagnostic_integer(g_position_debug.remaining_mm), diagnostic_integer(g_position_debug.speed_reference_cap_mm_s),
+        diagnostic_integer(g_position_debug.drive_reference_mm_s), (unsigned long)(now - p.sample_ms),
+        g_position_debug.drive_limited, (unsigned long)g_host_comm.tx_dropped);
+    if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
+    n = snprintf(line, sizeof(line), "DIAG X %ld %lu %ld %ld %lu\r\n", (long)session,
+        (unsigned long)now, diagnostic_integer(p.x), diagnostic_integer(p.y), (unsigned long)p.sequence);
+    if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
+    if (fast_capture) {
+        /* Separate record preserves X compatibility. Micrometres are encoding
+         * precision, not a claim of OPS physical resolution. */
+        n = snprintf(line, sizeof(line), "DIAG R %ld %lu %lu %lu %ld %ld %ld\r\n",
+            (long)session, (unsigned long)now, (unsigned long)p.sample_ms,
+            (unsigned long)p.sequence, diagnostic_integer(p.x * 1000.0f),
+            diagnostic_integer(p.y * 1000.0f), diagnostic_integer(g_position_debug.raw_speed));
+        if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
+    }
+    for (uint8_t i = 0; i < 4; ++i) {
+        const swerve_module_state_t *m = swerve_module_get_state(i);
+        if (!m) continue;
+        n = snprintf(line, sizeof(line), "DIAG W %ld %lu %u %ld %ld %d %u %ld %ld %ld %u\r\n",
+            (long)session, (unsigned long)now, i, diagnostic_integer(m->wheel_speed),
+            diagnostic_integer(m->target_speed), m->drive_output, m->drive_limited,
+            diagnostic_integer(m->angle * 57295.7795f),
+            diagnostic_integer(m->target_angle * 57295.7795f),
+            diagnostic_integer(m->effective_speed), m->drive_limit_flags);
+        if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
+
+    }
 }
 
 // 状态机：按 control_mode 分发底盘目标
@@ -344,6 +613,8 @@ static void state_machine_update(void)
         manual_chassis_update();   // 遥控
     } else if (control_mode == 2) {
         auto_chassis_update();     // 自动导航
+    } else if (control_mode == 4) {
+        vision_chassis_update();    // AGX 相对位移
     } else {
         swerve_chassis_home();     // 失能：舵向回零，等下次使能
     }
@@ -424,9 +695,11 @@ void robot_control_tick(uint32_t tick_ms)
     imu_update();             // BMI088 读取
     remote_update();          // 遥控器 + 模式选择
     ops_zero_update();        // 失能期间完成初始归零
-    swerve_chassis_set_auto_protection(control_mode == 2, HAL_GetTick());
+    swerve_chassis_set_auto_protection(control_mode == 2 || control_mode == 4, HAL_GetTick());
+    diagnostic_steering = 2;
     state_machine_update();   // 状态机 + 舵轮解算
     swerve_chassis_update();  // 舵轮底盘更新
+    vision_diagnostics();
     for (uint8_t axis = 0; axis < 3; ++axis) {
         kalman_filter_accel(accel[axis], &accel_true[axis], &accel_bias[axis], axis);
     }

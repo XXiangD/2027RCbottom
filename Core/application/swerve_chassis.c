@@ -57,15 +57,22 @@ uint8_t swerve_chassis_prepare_translation(float vx, float vy)
         return 1;
     }
     float angle = atan2f(vy, vx);
-    uint8_t ready = 1;
+    for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; ++i) {
+        if (module_active(i)) swerve_module_set_target(i, angle, 0.0f);
+    }
+    return swerve_chassis_steering_ready(0);
+}
+
+uint8_t swerve_chassis_steering_ready(uint8_t coarse)
+{
+    const float threshold = coarse ? 0.9659258f : 0.9961947f;
     for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; ++i) {
         if (!module_active(i)) continue;
-        swerve_module_set_target(i, angle, 0.0f);
         const swerve_module_state_t *m = swerve_module_get_state(i);
-        /* abs(sin(error)) alone would accept 180deg; cos checks optimized angle. */
-        if (cosf(m->target_angle - m->angle) < 0.9961947f) ready = 0; /* 5deg */
+        /* Cosine rejects 180 degrees, unlike abs(sin(error)). */
+        if (cosf(m->target_angle - m->angle) < threshold) return 0;
     }
-    return ready;
+    return 1;
 }
 
 void swerve_chassis_init(void)

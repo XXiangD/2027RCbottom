@@ -106,7 +106,11 @@ static float automatic_drive(uint8_t id, float ref, float feedback)
     }
     float output = fminf(MOTION_DRIVE_CURRENT_LIMIT,
                         fmaxf(-MOTION_DRIVE_CURRENT_LIMIT, desired));
+    if (fabsf(desired) > MOTION_DRIVE_CURRENT_LIMIT)
+        module_states[id].drive_limit_flags |= 1U;
     float delta = MOTION_DRIVE_CURRENT_SLEW_S * control_dt;
+    if (fabsf(output - last_current[id]) > delta)
+        module_states[id].drive_limit_flags |= 2U;
     output = fminf(last_current[id] + delta, fmaxf(last_current[id] - delta, output));
     /* Clamp also after mode transition from a larger manual current. */
     output = fminf(MOTION_DRIVE_CURRENT_LIMIT, fmaxf(-MOTION_DRIVE_CURRENT_LIMIT, output));
@@ -227,6 +231,10 @@ void swerve_module_update(uint8_t module_id)
     m->steer_output = 0;
     m->drive_output = 0;
     m->drive_limited = 0;
+    m->drive_limit_flags = 0;
+    m->effective_speed = 0.0f;
+    m->steer_speed_ref = m->steer_integral = 0.0f;
+    m->steer_speed = (float)steer_motor->speed_rpm * steer_dir[module_id];
 
     /* Automatic mode must not keep driving on stale CAN feedback. Loss of
      * an actuator is a hard output cut, not a promise of smooth braking. */
@@ -263,6 +271,8 @@ void swerve_module_update(uint8_t module_id)
     m->steer_output = (int16_t)(pid_calc(&steer_speed_pid[module_id], steer_speed_ref,
                                          (float)steer_motor->speed_rpm * steer_dir[module_id])
                                 * steer_dir[module_id]);
+    m->steer_speed_ref = steer_speed_ref;
+    m->steer_integral = steer_speed_pid[module_id].i_out;
 
     /* 舵向没到位时按比例衰减轮速，避免"舵没转好轮先反"导致短暂脱离轨迹。
      * 30° 内全速，30°~90° 线性降到 0，超过 90° 完全停轮等舵向到位。 */
@@ -277,6 +287,7 @@ void swerve_module_update(uint8_t module_id)
     if (auto_protection) drive_scale = fmaxf(0.0f, cosf(angle_err));
     if (drive_motor->rx_cnt != 0) {
         float effective_target = m->target_speed * drive_scale;
+        m->effective_speed = effective_target;
         float current = auto_protection ? automatic_drive(module_id, effective_target, m->wheel_speed)
             : pid_calc(&drive_pid[module_id], effective_target, m->wheel_speed);
         m->drive_output = (int16_t)(current * drive_dir[module_id]);

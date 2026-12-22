@@ -22,7 +22,8 @@ typedef enum {
     AUTO_ROUTE_DWELL,
     AUTO_ROUTE_COMPLETE,
     AUTO_ROUTE_ZERO_FAILED,
-    AUTO_ROUTE_MOTION_FAULT
+    AUTO_ROUTE_MOTION_FAULT,
+    AUTO_ROUTE_WAIT_COMMAND
 } auto_route_state_t;
 
 typedef struct {
@@ -45,6 +46,8 @@ void robot_control_init(void);
 void robot_control_start(void);
 void robot_control_tick(uint32_t tick_ms);
 void robot_control_handle_exti(uint16_t gpio_pin);
+/* Called only from CDC foreground polling, never from the USB ISR. */
+void robot_control_host_packet(int kind, const int32_t values[5]);
 
 #ifdef __cplusplus
 }
