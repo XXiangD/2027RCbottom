@@ -201,13 +201,13 @@ static void test_manual(void)
             rc.rc.ch[2]=sign*330;rc.rc.ch[3]=sign*660;
             tick();
             assert(fabsf(manual_wz + sign)<.000001f);
-            assert(fabsf(manual_vx+sign)<.000001f && fabsf(manual_vy+.5f*sign)<.000001f);
+            assert(fabsf(manual_vx+sign)<.000001f && fabsf(manual_vy-.5f*sign)<.000001f);
             assert(fabsf(drive_scale-multiplier)<.000001f);
         }
     }
     rc.rc.ch[0]=10;tick();assert(manual_wz==0);
     rc.rc.ch[0]=0;tick();assert(manual_wz==0);
-    puts("manual forward/back reversed both ways; lateral, yaw, deadband and scale 0/1/2 preserved");
+    puts("manual translation rotated 180 degrees both ways; yaw, deadband and scale 0/1/2 preserved");
 }
 
 static void send_coordinate(int32_t forward, int32_t left)

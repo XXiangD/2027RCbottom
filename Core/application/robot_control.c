@@ -248,7 +248,7 @@ static void ops_zero_update(void)
 
 // mode 1：遥控舵轮底盘
 //   左摇杆前后(ch[3]) -> 反向前后(vx)：前推后退，后拉前进
-//   左摇杆左右(ch[2]) -> 左右平移(vy)，左推为正
+//   左摇杆左右(ch[2]) -> 反向左右平移(vy)，右推为正
 //   右摇杆左右(ch[0]) -> 底盘旋转(wz)
 //   右摇杆前后(ch[1]) -> 速度倍率，最前=200% 最后=0%，无死区线性
 static void manual_chassis_update(void)
@@ -263,9 +263,9 @@ static void manual_chassis_update(void)
     float speed_mult = input.speed + 1.0f;
 
     swerve_chassis_set_drive_scale(speed_mult);
-    /* RC forward/backward reversed; retain lateral and yaw mappings.
+    /* Rotate RC translation axes by 180 degrees; retain the yaw mapping.
      * Automatic/vision coordinates use their separate control path. */
-    swerve_chassis_set_velocity(-input.ly, -input.lx, -input.rx);
+    swerve_chassis_set_velocity(-input.ly, input.lx, -input.rx);
 }
 
 // 规划器确认位置与速度都达标后，再驻留 ROUTE_DWELL_MS。

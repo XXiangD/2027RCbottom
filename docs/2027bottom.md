@@ -88,3 +88,11 @@ validation/ 保存本次测试、构建日志及固件校验和。所有现有�
 本次同时包含前述视觉启动重构与仅遥控前后反转。
 烧录及回读日志：validation/flash.log、validation/post-flash.log。
 真实遥控方向与60 ms物理起步仍待现场测试，烧录校验不代替运动验收。
+
+## 遥控左右反转（2026-12-26，尚未烧录）
+
+将 manual_chassis_update() 的 vy 从 -input.lx 改为 input.lx。
+结合已有的前后反转，当前映射为 vx=-input.ly、vy=input.lx、wz=-input.rx，
+左摇杆平移坐标相对原映射旋转180°。
+旋转、速度倍率、自动/视觉目标、OPS坐标及底层电机方向保持原映射。
+同步更新遥控双方向回归断言和README；本次为源码修订，未烧录、未实车验证。
