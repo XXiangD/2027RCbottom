@@ -1,3 +1,16 @@
+# 2027bottom：视觉底盘低延迟重构
+
+本目录从 `RM-C-board-volleyball` 的 `f9f8b16` 独立复制，分支 `refactor/vision-launch`。
+当前更改与原项目分离。新构建产物为 `build/2027bottom.elf/.bin/.hex`。
+
+**状态：软件测试/构建结果见 docs/2027bottom.md；2026-12-25 已烧录并校验，尚未实车运动验证。
+60 ms 是实际起步验收目标，不是已经达到的保证。**
+
+请先阅读 [重构说明及测试步骤](docs/2027bottom.md)。下方为继承的历史说明，
+其中固件名、烧录状态及旧视觉限速规则不代表本分支当前状态。
+
+---
+
 # RM-C-board-volleyball 排球机器人底盘控制系统
 
 [![Platform](https://img.shields.io/badge/Platform-STM32F407-red.svg)]()

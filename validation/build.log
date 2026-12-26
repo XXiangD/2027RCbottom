@@ -1,0 +1,84 @@
+gmake: 警告：文件“Makefile”的修改时间在未来 7867 秒后
+gmake[1]: 警告：文件“CMakeFiles/Makefile2”的修改时间在未来 7867 秒后
+gmake[2]: 警告：文件“CMakeFiles/2027bottom.elf.dir/flags.make”的修改时间在未来 7867 秒后
+gmake[2]: 警告：检测到时钟错误。您的构建版本可能是不完整的。
+gmake[1]: 警告：检测到时钟错误。您的构建版本可能是不完整的。
+gmake: 警告：检测到时钟错误。您的构建版本可能是不完整的。
+gmake: 警告：文件“Makefile”的修改时间在未来 7867 秒后
+gmake[1]: 警告：文件“CMakeFiles/Makefile2”的修改时间在未来 7867 秒后
+gmake[2]: 警告：文件“CMakeFiles/2027bottom.elf.dir/flags.make”的修改时间在未来 7867 秒后
+gmake[2]: 警告：检测到时钟错误。您的构建版本可能是不完整的。
+gmake[2]: 警告：文件“CMakeFiles/2027bottom.elf.dir/flags.make”的修改时间在未来 7867 秒后
+[  1%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/bsp_can.c.obj
+[  3%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/can.c.obj
+[  4%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/dma.c.obj
+[  6%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/gpio.c.obj
+[  7%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/main.c.obj
+[  9%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/pid.c.obj
+[ 11%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/scheduler.c.obj
+[ 12%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/spi.c.obj
+[ 14%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/stm32f4xx_hal_msp.c.obj
+[ 15%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/stm32f4xx_it.c.obj
+[ 17%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/syscalls.c.obj
+[ 19%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/sysmem.c.obj
+[ 20%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/system_stm32f4xx.c.obj
+[ 22%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/tim.c.obj
+[ 23%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/usart.c.obj
+[ 25%] Building C object CMakeFiles/2027bottom.elf.dir/Core/Src/usb_otg.c.obj
+[ 26%] Building ASM object CMakeFiles/2027bottom.elf.dir/Core/Startup/startup_stm32f407ighx.s.obj
+[ 28%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/BMI088Middleware.c.obj
+[ 30%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/BMI088driver.c.obj
+[ 31%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/CAN_receive.c.obj
+[ 33%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/bsp_rc.c.obj
+[ 34%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/dm4340_control.c.obj
+[ 36%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/host_comm.c.obj
+[ 38%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/host_protocol.c.obj
+[ 41%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/imu_filter.c.obj
+[ 41%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/led_indicator.c.obj
+[ 42%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/motion_profile.c.obj
+[ 44%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/ops_positioning.c.obj
+[ 46%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/position_controller.c.obj
+[ 47%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/remote_control.c.obj
+[ 49%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/robot_control.c.obj
+[ 50%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/swerve_chassis.c.obj
+[ 52%] Building C object CMakeFiles/2027bottom.elf.dir/Core/application/swerve_module.c.obj
+[ 53%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal.c.obj
+[ 55%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_can.c.obj
+[ 57%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_cortex.c.obj
+[ 58%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_dma.c.obj
+[ 60%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_dma_ex.c.obj
+[ 61%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_exti.c.obj
+[ 63%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_flash.c.obj
+[ 65%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_flash_ex.c.obj
+[ 66%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_flash_ramfunc.c.obj
+[ 68%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_gpio.c.obj
+[ 69%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pcd.c.obj
+[ 71%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pcd_ex.c.obj
+[ 73%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pwr.c.obj
+[ 74%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pwr_ex.c.obj
+[ 76%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rcc.c.obj
+[ 77%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rcc_ex.c.obj
+[ 79%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_spi.c.obj
+[ 80%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim.c.obj
+[ 82%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim_ex.c.obj
+[ 84%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.c.obj
+[ 85%] Building C object CMakeFiles/2027bottom.elf.dir/Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_ll_usb.c.obj
+[ 87%] Building C object CMakeFiles/2027bottom.elf.dir/Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Src/usbd_cdc.c.obj
+[ 88%] Building C object CMakeFiles/2027bottom.elf.dir/Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_core.c.obj
+[ 90%] Building C object CMakeFiles/2027bottom.elf.dir/Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ctlreq.c.obj
+[ 92%] Building C object CMakeFiles/2027bottom.elf.dir/Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ioreq.c.obj
+[ 93%] Building C object CMakeFiles/2027bottom.elf.dir/USB_DEVICE/App/usb_device.c.obj
+[ 95%] Building C object CMakeFiles/2027bottom.elf.dir/USB_DEVICE/App/usbd_cdc_if.c.obj
+[ 96%] Building C object CMakeFiles/2027bottom.elf.dir/USB_DEVICE/App/usbd_desc.c.obj
+[ 98%] Building C object CMakeFiles/2027bottom.elf.dir/USB_DEVICE/Target/usbd_conf.c.obj
+[100%] Linking C executable 2027bottom.elf
+Memory region         Used Size  Region Size  %age Used
+          CCMRAM:          0 GB        64 KB      0.00%
+             RAM:       14840 B       128 KB     11.32%
+           FLASH:       87680 B         1 MB      8.36%
+Building /home/bqy/2027bottom/build/2027bottom.hex
+Building /home/bqy/2027bottom/build/2027bottom.bin
+gmake[2]: 警告：检测到时钟错误。您的构建版本可能是不完整的。
+[100%] Built target 2027bottom.elf
+gmake[1]: 警告：检测到时钟错误。您的构建版本可能是不完整的。
+gmake: 警告：检测到时钟错误。您的构建版本可能是不完整的。

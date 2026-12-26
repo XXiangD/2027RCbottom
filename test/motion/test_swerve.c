@@ -47,9 +47,11 @@ int main(void)
     /* Check all four modules and optimized angles at both launch thresholds. */
     assert(!swerve_chassis_prepare_translation(cosf(.174532925f),sinf(.174532925f)));
     assert(swerve_chassis_steering_ready(1)); /* 10 degrees */
+    assert(fabsf(swerve_chassis_steering_error_deg()-10.0f)<.01f);
     assert(!swerve_chassis_steering_ready(0));
     assert(!swerve_chassis_prepare_translation(cosf(.27925268f),sinf(.27925268f)));
     assert(!swerve_chassis_steering_ready(1)); /* 16 degrees */
+    assert(fabsf(swerve_chassis_steering_error_deg()-16.0f)<.01f);
     assert(swerve_chassis_prepare_translation(cosf(.06981317f),sinf(.06981317f)));
     assert(swerve_chassis_steering_ready(1)); /* 4 degrees */
     assert(swerve_chassis_prepare_translation(-1,0)); /* optimized reversal */

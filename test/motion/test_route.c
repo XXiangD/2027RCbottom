@@ -50,6 +50,7 @@ void swerve_chassis_set_auto_protection(uint8_t enabled, uint32_t t)
 { (void)t; protection = enabled; }
 uint8_t swerve_chassis_feedback_ready(uint32_t t) { (void)t; return 1; }
 uint8_t swerve_chassis_steering_ready(uint8_t coarse) { (void)coarse; return 1; }
+float swerve_chassis_steering_error_deg(void) { return 0; }
 uint8_t swerve_chassis_drive_limited(void) { return drive_limited; }
 uint8_t swerve_chassis_prepare_translation(float vx, float vy)
 {
@@ -200,13 +201,13 @@ static void test_manual(void)
             rc.rc.ch[2]=sign*330;rc.rc.ch[3]=sign*660;
             tick();
             assert(fabsf(manual_wz + sign)<.000001f);
-            assert(fabsf(manual_vx-sign)<.000001f && fabsf(manual_vy+.5f*sign)<.000001f);
+            assert(fabsf(manual_vx+sign)<.000001f && fabsf(manual_vy+.5f*sign)<.000001f);
             assert(fabsf(drive_scale-multiplier)<.000001f);
         }
     }
     rc.rc.ch[0]=10;tick();assert(manual_wz==0);
     rc.rc.ch[0]=0;tick();assert(manual_wz==0);
-    puts("manual yaw swapped both ways; translation, deadband and scale 0/1/2 unchanged");
+    puts("manual forward/back reversed both ways; lateral, yaw, deadband and scale 0/1/2 preserved");
 }
 
 static void send_coordinate(int32_t forward, int32_t left)
@@ -278,7 +279,7 @@ static void test_rolling(void)
     ticks(150);
     assert(diagnostic_samples >= 14 && diagnostic_wheels == diagnostic_samples * 4);
     assert(diagnostic_raw == diagnostic_samples);
-    assert(diagnostic_state_mask & (1U << POSITION_WAIT_FEEDBACK));
+    /* A prepared, aligned target can start in the same control cycle. */
     assert(diagnostic_state_mask & (1U << POSITION_MOVING));
     assert(g_auto_route.target[0]==-800 && g_auto_route.target[1]==1200);
     robot_control_host_packet(3,target); assert(strstr(last_reply,"session_or_sequence"));

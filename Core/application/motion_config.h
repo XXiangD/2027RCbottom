@@ -37,7 +37,7 @@
 /* Stop-distance prediction reserves 25% deceleration authority. */
 #define MOTION_STOP_BRAKE_MM_S2        3000.0f
 #define MOTION_JERK_MM_S3              20000.0f
-/* Aligned vision launch only: reach the existing acceleration ceiling sooner.
+/* Coarsely aligned vision launch only: reach the existing acceleration ceiling sooner.
  * Brake prediction and braking retain the conservative ordinary jerk. */
 #ifndef MOTION_VISION_LAUNCH_JERK_MM_S3
 #define MOTION_VISION_LAUNCH_JERK_MM_S3 60000.0f
@@ -51,9 +51,7 @@
 #define MOTION_STOP_SPEED_MM_S          30.0f
 #define MOTION_SETTLE_MS                100U
 #define MOTION_START_SETTLE_MS          100U
-/* Vision-only pre-steer qualification and creep reference before full alignment. */
-#define MOTION_VISION_START_SETTLE_MS    20U
-#define MOTION_VISION_CREEP_MM_S        150.0f
+/* Vision launch/alignment policy is isolated in vision_launch.h. */
 /* Provisional actuator + transport + estimator delay budget.
  * Sample age is also included explicitly; no claim of a formal safety bound. */
 #define MOTION_RESPONSE_DELAY_S        0.200f

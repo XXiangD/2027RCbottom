@@ -31,3 +31,8 @@ cc -std=c11 "${MOTION_TEST_OPT:--O2}" -Wall -Wextra -Werror \
 "$bin" manual
 "$bin" vision
 "$bin" rolling
+
+cc -std=c11 "${MOTION_TEST_OPT:--O2}" -Wall -Wextra -Werror \
+  -ICore/application test/motion/test_vision_launch.c \
+  Core/application/position_controller.c Core/application/motion_profile.c -lm -o "$bin"
+"$bin"

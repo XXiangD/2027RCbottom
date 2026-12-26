@@ -26,6 +26,7 @@ typedef struct {
     uint8_t actuators_valid, steering_ready;
     uint8_t steering_coarse_ready; /* all modules within 15 degrees */
     uint8_t drive_limited; /* previous inner-loop current/slew saturation */
+    float steering_error_deg; /* worst active module, absolute wrapped error */
 } position_feedback_t;
 
 typedef struct {
@@ -39,7 +40,7 @@ typedef struct {
     float speed_trim, drive_reference_mm_s; /* latter is rotor-equivalent, NOT OPS speed */
     uint8_t drive_limited;
     /* WAIT blockers: steering=1, no velocity=2, speed=4, yaw=8,
-     * settling=16, fault=32. Zero outside WAIT; observational only. */
+     * ordinary-auto settling=16, fault=32. Zero outside WAIT; observational only. */
     uint8_t startup_blockers;
     uint32_t sample_age_ms, elapsed_ms;
 } position_debug_t;

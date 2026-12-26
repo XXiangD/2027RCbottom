@@ -1,5 +1,6 @@
 #include "position_controller.h"
 #include "motion_config.h"
+#include "vision_launch.h"
 #include "motion_profile.h"
 #include <assert.h>
 #include <math.h>
@@ -159,7 +160,7 @@ static void test_observation_and_lock(void)
         assert(x==0 && y==0);
         assert(g_position_debug.state==POSITION_WAIT_FEEDBACK);
     }
-    f.steering_ready=1;
+    f.steering_ready=1; f.steering_error_deg=0;
     for (unsigned t=300;t<550;++t) {
         f.sample_ms=t;f.sequence++;
         position_controller_update(&f,t,&x,&y,&w);
@@ -346,26 +347,26 @@ static void test_progressive_start(void)
             assert(x==0 && y==0 && w==0);
             assert(g_position_debug.state==POSITION_WAIT_FEEDBACK);
         }
-        f.steering_coarse_ready=1;
+        f.steering_coarse_ready=1; f.steering_error_deg=10;
         for (unsigned t=101;t<=450;++t) {
             f.y += x*MOTION_ACTUATOR_FULL_MM_S*.001f;
             f.sample_ms=t; ++f.sequence;
             position_controller_update(&f,t,&x,&y,&w);
             assert(!position_controller_faulted());
-            assert(g_position_debug.drive_reference_mm_s<=MOTION_VISION_CREEP_MM_S+.01f);
+            assert(g_position_debug.drive_reference_mm_s<=VISION_TRANSVERSE_REFERENCE_MM_S / sinf(10*.01745329252f)+.01f);
             if (!vision) assert(x==0 && g_position_debug.state==POSITION_WAIT_FEEDBACK);
             if (vision && t==130) assert(x>0);
         }
         if (!vision) continue;
         assert(x>0);
-        f.steering_ready=1;
+        f.steering_ready=1; f.steering_error_deg=0;
         for (unsigned t=451;t<=700;++t) {
             f.y += x*MOTION_ACTUATOR_FULL_MM_S*.001f;
             f.sample_ms=t; ++f.sequence;
             position_controller_update(&f,t,&x,&y,&w);
             assert(!position_controller_faulted());
         }
-        assert(g_position_debug.drive_reference_mm_s>MOTION_VISION_CREEP_MM_S);
+        assert(g_position_debug.drive_reference_mm_s>150.0f);
         f.steering_ready=f.steering_coarse_ready=0;
         for (unsigned t=701;t<=1600;++t) {
             f.y += x*MOTION_ACTUATOR_FULL_MM_S*.001f;
@@ -377,7 +378,7 @@ static void test_progressive_start(void)
             assert(fabsf(g_position_debug.command_accel-old_accel)<=MOTION_JERK_MM_S3*.001f+.01f);
         }
         assert(fabsf(x)<.000001f);
-        f.steering_ready=1;
+        f.steering_ready=1; f.steering_error_deg=0;
         for (unsigned t=1601;t<=1750;++t) {
             f.y += x*MOTION_ACTUATOR_FULL_MM_S*.001f;
             f.sample_ms=t; ++f.sequence;
@@ -393,7 +394,7 @@ static void test_progressive_start(void)
     position_controller_reset(); position_controller_use_vision_profile();
     position_controller_set_target(0,1000,0);
     position_feedback_t f=valid_feedback();
-    f.steering_ready=0; f.steering_coarse_ready=1;
+    f.steering_ready=0; f.steering_coarse_ready=1; f.steering_error_deg=10;
     float x,y,w;
     for (unsigned t=1;t<=60;++t) position_controller_update(&f,t,&x,&y,&w);
     assert(g_position_debug.fault==POSITION_FEEDBACK_LOST);
@@ -407,7 +408,7 @@ static void test_launch_ramp(void)
         if (scenario) position_controller_use_vision_profile();
         position_controller_set_target(0,3000,0);
         position_feedback_t f=valid_feedback();
-        if (scenario==2) { f.steering_ready=0; f.steering_coarse_ready=1; }
+        if (scenario==2) { f.steering_ready=0; f.steering_coarse_ready=1; f.steering_error_deg=10; }
         float x=0,y=0,w=0,old_a=0,peak_jerk=0,at100=0;
         for (unsigned t=1;t<=750;++t) {
             f.y+=x*MOTION_ACTUATOR_FULL_MM_S*.001f;
@@ -416,10 +417,10 @@ static void test_launch_ramp(void)
             position_controller_update(&f,t,&x,&y,&w);
             float jerk=fabsf(g_position_debug.command_accel-old_a)*1000;
             if (t<80) peak_jerk=fmaxf(peak_jerk,jerk);
-            if (scenario==0 || scenario==2 || (scenario==3 && t>=80) || t>=225)
+            if (scenario==0 || (scenario==3 && t>=80) || t>=225)
                 assert(jerk<=MOTION_JERK_MM_S3+2);
             assert(fabsf(g_position_debug.command_accel)<=MOTION_ACCEL_MM_S2+.01f);
-            if (scenario==2) assert(g_position_debug.drive_reference_mm_s<=MOTION_VISION_CREEP_MM_S+.01f);
+            if (scenario==2) assert(g_position_debug.drive_reference_mm_s<=VISION_TRANSVERSE_REFERENCE_MM_S / sinf(10*.01745329252f)+.01f);
             if (scenario==3 && t>=80) assert(position_controller_faulted());
             else assert(!position_controller_faulted());
             if (t==100) at100=g_position_debug.command_speed;
@@ -454,7 +455,7 @@ static void test_prepared_launch(void)
         position_controller_set_target(0,1000,0);
         position_controller_update(&f,now,&x,&y,&w);
         assert(!position_controller_faulted());
-        if (scenario==0) {
+        if (scenario==0 || scenario==3) {
             assert(g_position_debug.state==POSITION_MOVING && x>0);
             puts("prepared vision: first target update starts motion without repeated settling");
         } else assert(g_position_debug.state==POSITION_WAIT_FEEDBACK && x==0);
@@ -479,12 +480,12 @@ static void test_prepared_wait_for_steering(void)
             assert(g_position_debug.state==POSITION_WAIT_FEEDBACK && x==0 && y==0);
             assert(g_position_debug.startup_blockers & 1U);
         }
-        f.steering_ready=1; f.angular_rate=0;
+        f.steering_ready=1; f.steering_error_deg=0; f.angular_rate=0;
         f.sample_ms=181; ++f.sequence;
         if (scenario==3) f.actuators_valid=0;
         if (scenario==4) f.sample_ms=100;
         position_controller_update(&f,181,&x,&y,&w);
-        if (scenario==0) {
+        if (scenario==0 || scenario==2) {
             assert(g_position_debug.state==POSITION_MOVING && x>0);
         } else if (scenario<=2) {
             assert(g_position_debug.state==POSITION_WAIT_FEEDBACK && x==0);

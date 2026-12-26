@@ -1,0 +1,83 @@
+prepared steering wait: no extra settle, motion/yaw invalidate, stale OPS/CAN fault
+prepared vision: first target update starts motion without repeated settling
+prepared vision: first target update starts motion without repeated settling
+aligned vision command at100ms: 262.67 mm/s
+move   300 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 1470ms, error 35.11 mm, peak position 264.89 mm, speed 533 mm/s, >=2.9m/s 0ms
+move   300 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 1250ms, error 30.14 mm, peak position 269.86 mm, speed 604 mm/s, >=2.9m/s 0ms
+vision response 300 mm: baseline 1470 ms -> 1250 ms
+move  1200 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 2720ms, error 33.12 mm, peak position 1166.88 mm, speed 1351 mm/s, >=2.9m/s 0ms
+move  1200 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 2420ms, error 30.47 mm, peak position 1169.53 mm, speed 1461 mm/s, >=2.9m/s 0ms
+vision response 1200 mm: baseline 2720 ms -> 2420 ms
+move    20 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 110ms, error 20.00 mm, peak position 0.00 mm, speed 0 mm/s, >=2.9m/s 0ms
+move    20 mm, lag 0.120, OPS 20ms, gain 1.00, accel/brake 0.40/1.00: 120ms, error 20.00 mm, peak position 0.00 mm, speed 0 mm/s, >=2.9m/s 0ms
+move    50 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 500ms, error 23.69 mm, peak position 26.31 mm, speed 120 mm/s, >=2.9m/s 0ms
+move    50 mm, lag 0.120, OPS 20ms, gain 1.00, accel/brake 0.40/1.00: 560ms, error 24.34 mm, peak position 25.66 mm, speed 103 mm/s, >=2.9m/s 0ms
+move   100 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 650ms, error 32.91 mm, peak position 67.09 mm, speed 244 mm/s, >=2.9m/s 0ms
+move   100 mm, lag 0.120, OPS 20ms, gain 1.00, accel/brake 0.40/1.00: 740ms, error 33.52 mm, peak position 66.48 mm, speed 216 mm/s, >=2.9m/s 0ms
+move   300 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 1250ms, error 30.14 mm, peak position 269.86 mm, speed 604 mm/s, >=2.9m/s 0ms
+move   300 mm, lag 0.120, OPS 20ms, gain 1.00, accel/brake 0.40/1.00: 1400ms, error 28.65 mm, peak position 271.35 mm, speed 522 mm/s, >=2.9m/s 0ms
+move  1200 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 2420ms, error 30.47 mm, peak position 1169.53 mm, speed 1461 mm/s, >=2.9m/s 0ms
+move  1200 mm, lag 0.120, OPS 20ms, gain 1.00, accel/brake 0.40/1.00: 2620ms, error 23.93 mm, peak position 1176.07 mm, speed 1315 mm/s, >=2.9m/s 0ms
+move  3000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 3370ms, error 26.61 mm, peak position 2973.39 mm, speed 2516 mm/s, >=2.9m/s 0ms
+move  3000 mm, lag 0.120, OPS 20ms, gain 1.00, accel/brake 0.40/1.00: 3620ms, error 28.77 mm, peak position 2971.23 mm, speed 2239 mm/s, >=2.9m/s 0ms
+move   300 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 1250ms, error 30.14 mm, peak position 269.86 mm, speed 604 mm/s, >=2.9m/s 0ms
+move  1000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 2270ms, error 28.53 mm, peak position 971.47 mm, speed 1304 mm/s, >=2.9m/s 0ms
+vision correction (-300,1600): stopped/replanned, error 27.02 mm
+vision correction (300,800): stopped/replanned, error 30.63 mm
+vision correction (0,0): stopped/replanned, error 28.30 mm
+vision correction (-300,1600): stopped/replanned, error 34.01 mm
+vision correction (300,800): stopped/replanned, error 25.58 mm
+vision correction (0,0): stopped/replanned, error 34.71 mm
+move  6000 mm, lag 0.080, OPS 10ms, gain 0.75, accel/brake 1.00/1.00: 8300ms, error 29.68 mm, peak position 5970.32 mm, speed 900 mm/s, >=2.9m/s 0ms
+move  6000 mm, lag 0.080, OPS 10ms, gain 0.75, accel/brake 1.00/1.00: 5240ms, error 33.93 mm, peak position 5966.07 mm, speed 2943 mm/s, >=2.9m/s 205ms
+move    20 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 205ms, error 20.00 mm, peak position 0.00 mm, speed 0 mm/s, >=2.9m/s 0ms
+move    20 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 210ms, error 20.00 mm, peak position 0.00 mm, speed 0 mm/s, >=2.9m/s 0ms
+move    50 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 540ms, error 27.96 mm, peak position 22.04 mm, speed 127 mm/s, >=2.9m/s 0ms
+move    50 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 600ms, error 28.41 mm, peak position 21.59 mm, speed 102 mm/s, >=2.9m/s 0ms
+move   100 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 955ms, error 25.19 mm, peak position 74.81 mm, speed 251 mm/s, >=2.9m/s 0ms
+move   100 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 1020ms, error 23.41 mm, peak position 76.59 mm, speed 222 mm/s, >=2.9m/s 0ms
+move   300 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 1360ms, error 39.24 mm, peak position 260.76 mm, speed 579 mm/s, >=2.9m/s 0ms
+move   300 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 1470ms, error 35.11 mm, peak position 264.89 mm, speed 533 mm/s, >=2.9m/s 0ms
+move  1000 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 2320ms, error 34.05 mm, peak position 965.95 mm, speed 1282 mm/s, >=2.9m/s 0ms
+move  1000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 2550ms, error 31.06 mm, peak position 968.94 mm, speed 1207 mm/s, >=2.9m/s 0ms
+move  3000 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 3450ms, error 33.36 mm, peak position 2966.64 mm, speed 2470 mm/s, >=2.9m/s 0ms
+move  3000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 3740ms, error 24.99 mm, peak position 2975.01 mm, speed 2317 mm/s, >=2.9m/s 0ms
+move  4000 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 3700ms, error 38.35 mm, peak position 3961.65 mm, speed 2911 mm/s, >=2.9m/s 68ms
+move  4000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 4130ms, error 29.26 mm, peak position 3970.74 mm, speed 2723 mm/s, >=2.9m/s 0ms
+move  6000 mm, lag 0.030, OPS 5ms, gain 1.00, accel/brake 1.00/1.00: 4615ms, error 25.36 mm, peak position 5974.64 mm, speed 3000 mm/s, >=2.9m/s 786ms
+move  6000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 4790ms, error 31.29 mm, peak position 5968.71 mm, speed 3026 mm/s, >=2.9m/s 625ms
+move  1000 mm, lag 0.050, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 2500ms, error 35.11 mm, peak position 964.89 mm, speed 1251 mm/s, >=2.9m/s 0ms
+move   300 mm, lag 0.050, OPS 20ms, gain 1.00, accel/brake 1.00/1.00: 1454ms, error 38.07 mm, peak position 261.93 mm, speed 555 mm/s, >=2.9m/s 0ms
+move  1000 mm, lag 0.050, OPS 20ms, gain 1.00, accel/brake 1.00/1.00: 2540ms, error 35.61 mm, peak position 964.39 mm, speed 1234 mm/s, >=2.9m/s 0ms
+move  4000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 4130ms, error 29.26 mm, peak position 3970.74 mm, speed 2723 mm/s, >=2.9m/s 0ms
+move  4000 mm, lag 0.120, OPS 20ms, gain 1.00, accel/brake 1.00/1.00: 4220ms, error 33.93 mm, peak position 3966.07 mm, speed 2550 mm/s, >=2.9m/s 0ms
+move  4000 mm, lag 0.080, OPS 10ms, gain 0.90, accel/brake 1.00/1.00: 4410ms, error 33.36 mm, peak position 3966.64 mm, speed 2411 mm/s, >=2.9m/s 0ms
+move  4000 mm, lag 0.080, OPS 10ms, gain 1.10, accel/brake 0.75/0.75: 2712ms, error 79.74 mm, peak position 3920.26 mm, speed 3167 mm/s, >=2.9m/s 325ms
+expected tracking fault latched; stopped without reverse pursuit
+move  4000 mm, lag 0.030, OPS 10ms, gain 0.95, accel/brake 1.00/1.00: 4140ms, error 29.31 mm, peak position 3970.69 mm, speed 2623 mm/s, >=2.9m/s 0ms
+move  4000 mm, lag 0.030, OPS 10ms, gain 1.05, accel/brake 1.00/1.00: 3790ms, error 30.84 mm, peak position 3969.16 mm, speed 3111 mm/s, >=2.9m/s 286ms
+move  6000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 1.00/1.00: 4790ms, error 31.28 mm, peak position 5968.72 mm, speed 3026 mm/s, >=2.9m/s 625ms
+move  6000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 0.25/1.00: 5510ms, error 31.37 mm, peak position 5968.63 mm, speed 2826 mm/s, >=2.9m/s 0ms
+move  6000 mm, lag 0.080, OPS 10ms, gain 1.00, accel/brake 0.40/1.00: 4930ms, error 31.52 mm, peak position 5968.48 mm, speed 3026 mm/s, >=2.9m/s 498ms
+move  6000 mm, lag 0.080, OPS 10ms, gain 1.10, accel/brake 0.75/0.75: 3231ms, error 460.97 mm, peak position 5539.03 mm, speed 3234 mm/s, >=2.9m/s 835ms
+expected tracking fault latched; stopped without reverse pursuit
+move  6000 mm, lag 0.080, OPS 10ms, gain 0.75, accel/brake 1.00/1.00: 5240ms, error 33.93 mm, peak position 5966.07 mm, speed 2943 mm/s, >=2.9m/s 205ms
+move  6000 mm, lag 0.080, OPS 10ms, gain 0.50, accel/brake 1.00/1.00: 6070ms, error 35.98 mm, peak position 5964.02 mm, speed 2848 mm/s, >=2.9m/s 0ms
+move  6000 mm, lag 0.080, OPS 20ms, gain 0.75, accel/brake 1.00/1.00: 5300ms, error 33.38 mm, peak position 5966.62 mm, speed 2951 mm/s, >=2.9m/s 219ms
+motion tests passed
+explicitly disabled auto interlock passed
+swerve current bounds, pre-steer, saturation recovery and CAN timeout passed
+route nominal: 6m out/dwell/back/dwell complete, 11840ms, endpoint 5968.76, final 31.10 mm, peak 3026 mm/s
+route slow: 6m out/dwell/back/dwell complete, 13290ms, endpoint 5969.42, final 31.08 mm, peak 2826 mm/s
+route stall: fault latched, no return, snapshot survives braking/disable; explicit re-arm resets
+route low-gain: 6m out/dwell/back/dwell complete, 12730ms, endpoint 5967.30, final 33.14 mm, peak 2943 mm/s
+route half-gain: 6m out/dwell/back/dwell complete, 14370ms, endpoint 5964.55, final 35.87 mm, peak 2851 mm/s
+manual forward/back reversed both ways; lateral, yaw, deadband and scale 0/1/2 preserved
+vision: RC arming, stale/repeated commands, body axes, completion, reconnect and bounds passed
+rolling vision: OPS, arming/session/sequence, absolute correction, bounds/window/final lock passed
+angle=0.0 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 41 ms (0=not reached; NOT physical motion)
+angle=5.2 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 41 ms (0=not reached; NOT physical motion)
+angle=10.0 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 41 ms (0=not reached; NOT physical motion)
+angle=15.0 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 42 ms (0=not reached; NOT physical motion)
+angle=62.0 deg: command>=6 mm/s at 0 ms; command>=50 mm/s at 0 ms (0=not reached; NOT physical motion)
+vision launch policy and command latency passed

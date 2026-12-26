@@ -4,6 +4,7 @@
 #include "position_controller.h"
 #include "motion_config.h"
 #include "motion_profile.h"
+#include "vision_launch.h"
 #include <math.h>
 #include <string.h>
 
@@ -25,8 +26,6 @@ static float speed_trim;
 static float speed_lead = MOTION_SPEED_LEAD_MM_S;
 static uint8_t retarget_pending, vision_profile;
 static float pending_x, pending_y, pending_angle;
-static uint32_t prepare_since, prepare_last;
-static uint8_t preparing, prepared;
 
 /* Unlike isfinite(), bit validation survives the project's -Ofast flags. */
 static int finite_value(float value)
@@ -75,8 +74,6 @@ void position_controller_reset(void)
     last_vx = last_vy = last_wz = 0.0f;
     have_tick = have_sample = have_velocity = have_path = 0;
     retarget_pending = vision_profile = 0;
-    preparing = prepared = 0;
-    prepare_since = prepare_last = 0;
     settling = tracking = ready = terminal_capture = progress_active = waiting_started = 0;
     previous = (position_feedback_t){0};
     target_x = target_y = target_angle = 0.0f;
@@ -163,33 +160,13 @@ static void observe(const position_feedback_t *p, uint32_t now)
     g_position_debug.raw_speed = hypotf(raw_x, raw_y);
 }
 
-/* Stationarity and steering alignment are independent prerequisites. Keep
- * qualifying fresh standstill while steering turns, but invalidate immediately
- * on motion, data gaps or faults. A target never inherits stale qualification. */
-static void qualify_standstill(const position_feedback_t *p, uint32_t now)
-{
-    if (preparing && now - prepare_last > MOTION_MAX_CONTROL_DT_MS)
-        preparing = prepared = 0;
-    prepare_last = now;
-    if (position_controller_faulted() || !p->valid || !p->actuators_valid ||
-        now - p->sample_ms > MOTION_FEEDBACK_TIMEOUT_MS || !have_velocity ||
-        hypotf(measured_x, measured_y) > MOTION_STOP_SPEED_MM_S ||
-        hypotf(raw_x, raw_y) > MOTION_STOP_SPEED_MM_S || fabsf(p->angular_rate) > 3.0f) {
-        preparing = prepared = 0;
-        return;
-    }
-    if (!preparing) { preparing = 1; prepare_since = now; }
-    prepared = now - prepare_since >= MOTION_VISION_START_SETTLE_MS;
-}
-
 /* No target, no output: reuse the real OPS velocity observer, not tick count
  * as evidence of stationarity. Invalid idle data cancels preparation only. */
 void position_controller_prepare(const position_feedback_t *p, uint32_t now)
 {
     if (!vision_profile || g_position_debug.state != POSITION_IDLE) return;
     if (!p || !p->actuators_valid || !p->valid ||
-        now - p->sample_ms > MOTION_FEEDBACK_TIMEOUT_MS ||
-        (preparing && now - prepare_last > MOTION_MAX_CONTROL_DT_MS)) {
+        now - p->sample_ms > MOTION_FEEDBACK_TIMEOUT_MS) {
         position_controller_reset();
         position_controller_use_vision_profile();
         return;
@@ -200,12 +177,11 @@ void position_controller_prepare(const position_feedback_t *p, uint32_t now)
         position_controller_use_vision_profile();
         return;
     }
-    qualify_standstill(p, now);
 }
 
 static float forward_jerk(float wanted, const position_feedback_t *p, uint32_t now)
 {
-    if (vision_profile && have_path && !retarget_pending && p && p->steering_ready &&
+    if (vision_profile && have_path && !retarget_pending && p && (p->steering_ready || p->steering_coarse_ready) &&
         (g_position_debug.state == POSITION_MOVING || g_position_debug.state == POSITION_BRAKING) &&
         now - start_ms < MOTION_VISION_LAUNCH_MS &&
         forward.acceleration >= 0.0f && wanted > forward.velocity)
@@ -239,27 +215,20 @@ void position_controller_update(const position_feedback_t *p, uint32_t now,
         g_position_debug.heading_error = angle;
         if (fabsf(angle) > MOTION_MAX_HEADING_ERROR_DEG) fault(POSITION_HEADING_ERROR);
         if (g_position_debug.state == POSITION_WAIT_FEEDBACK) {
-            if (vision_profile) qualify_standstill(p, now);
             if (!waiting_started) { waiting_since = now; waiting_started = 1; }
             if (now - waiting_since > 3000U) fault(POSITION_TIMEOUT);
-            uint8_t blockers = 0;
-            if (!(p->steering_ready || (vision_profile && p->steering_coarse_ready))) blockers |= 1U;
-            if (!have_velocity) blockers |= 2U;
-            if (hypotf(measured_x, measured_y) > MOTION_STOP_SPEED_MM_S ||
-                hypotf(raw_x, raw_y) > MOTION_STOP_SPEED_MM_S) blockers |= 4U;
-            if (fabsf(p->angular_rate) > 3.0f) blockers |= 8U;
-            if (vision_profile && !prepared) blockers |= 16U;
+            uint8_t blockers = vision_launch_blockers(
+                p->steering_ready || (vision_profile && p->steering_coarse_ready), have_velocity,
+                hypotf(measured_x, measured_y), hypotf(raw_x, raw_y), p->angular_rate);
             if (position_controller_faulted()) blockers |= 32U;
             g_position_debug.startup_blockers = blockers;
-            if (!(p->steering_ready || (vision_profile && p->steering_coarse_ready)) || !have_velocity || hypotf(measured_x, measured_y) > MOTION_STOP_SPEED_MM_S ||
-                hypotf(raw_x, raw_y) > MOTION_STOP_SPEED_MM_S ||
-                fabsf(p->angular_rate) > 3.0f) ready = 0;
+            if (blockers) ready = 0;
             else {
                 if (!ready) {
                     ready = 1;
                     ready_ms = now;
                 }
-                if ((vision_profile ? prepared : now - ready_ms >= MOTION_START_SETTLE_MS) &&
+                if ((vision_profile ? blockers == 0 : now - ready_ms >= MOTION_START_SETTLE_MS) &&
                      g_position_debug.state != POSITION_FAULT) {
                     origin_x = p->x; origin_y = p->y;
                     float dx = target_x - origin_x, dy = target_y - origin_y;
@@ -269,7 +238,6 @@ void position_controller_update(const position_feedback_t *p, uint32_t now,
                     have_path = 1;
                     start_ms = now;
                     g_position_debug.state = POSITION_MOVING;
-                    preparing = prepared = 0; /* Consume only on launch. */
                 } else g_position_debug.startup_blockers |= 16U;
             }
         }
@@ -331,13 +299,14 @@ void position_controller_update(const position_feedback_t *p, uint32_t now,
                      * tracking / no-progress monitors remain active. */
                     float reference_cap = fminf(MOTION_CRUISE_MM_S,
                         fmaxf(0.0f, measured_forward) + speed_lead);
-                    /* Live alignment guard, including after startup/retarget.
-                     * On alignment loss request a profiled slowdown; do not reset
-                     * velocity/acceleration or claim an instantaneous physical cap.
-                     * Divide by worst-case trim so creep cannot be amplified. */
-                    if (vision_profile && !p->steering_ready)
-                        reference_cap = fminf(reference_cap, p->steering_coarse_ready ?
-                            MOTION_VISION_CREEP_MM_S / MOTION_SPEED_TRIM_MAX : 0.0f);
+                    /* Continuous angular budget replaces the 5-degree/75 mm/s cliff.
+                     * Use worst-case trim so subsequent trim learning cannot defeat
+                     * the transverse reference bound. Loss of coarse alignment
+                     * requests a profiled stop; it is not an instantaneous brake. */
+                    if (vision_profile)
+                        reference_cap = fminf(reference_cap,
+                            (p->steering_ready || p->steering_coarse_ready) ?
+                            vision_alignment_cap(p->steering_error_deg, MOTION_SPEED_TRIM_MAX) : 0.0f);
                     g_position_debug.speed_reference_cap_mm_s = reference_cap;
                     wanted_forward = fminf(wanted_forward, reference_cap);
                     motion_state_t candidate = forward;

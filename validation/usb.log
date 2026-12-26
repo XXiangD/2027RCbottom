@@ -1,0 +1,2 @@
+OPS/target packet splitting, strict arity and overflow passed
+USB coordinate parser: packet splits, batched lines, signed limits, invalid input, overflow and reconnect passed

@@ -1,0 +1,6 @@
+angle=0.0 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 41 ms (0=not reached; NOT physical motion)
+angle=5.2 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 41 ms (0=not reached; NOT physical motion)
+angle=10.0 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 41 ms (0=not reached; NOT physical motion)
+angle=15.0 deg: command>=6 mm/s at 15 ms; command>=50 mm/s at 42 ms (0=not reached; NOT physical motion)
+angle=62.0 deg: command>=6 mm/s at 0 ms; command>=50 mm/s at 0 ms (0=not reached; NOT physical motion)
+vision launch policy and command latency passed

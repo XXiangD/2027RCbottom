@@ -7,6 +7,7 @@
 #include "swerve_chassis.h"
 #include "swerve_module.h"
 #include "CAN_receive.h"
+#include "vision_launch.h"
 #include <math.h>
 
 #define DRIVE_MAX_RPM      6000.0f   // M3508 额定：输出轴约 469 rpm，转子约 8900 rpm
@@ -63,16 +64,23 @@ uint8_t swerve_chassis_prepare_translation(float vx, float vy)
     return swerve_chassis_steering_ready(0);
 }
 
-uint8_t swerve_chassis_steering_ready(uint8_t coarse)
+float swerve_chassis_steering_error_deg(void)
 {
-    const float threshold = coarse ? 0.9659258f : 0.9961947f;
+    float worst = 0.0f;
     for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; ++i) {
         if (!module_active(i)) continue;
         const swerve_module_state_t *m = swerve_module_get_state(i);
-        /* Cosine rejects 180 degrees, unlike abs(sin(error)). */
-        if (cosf(m->target_angle - m->angle) < threshold) return 0;
+        if (!vision_launch_finite(m->target_angle) || !vision_launch_finite(m->angle)) return 180.0f;
+        float e = remainderf(m->target_angle - m->angle, 6.283185307f);
+        if (!vision_launch_finite(e)) return 180.0f;
+        worst = fmaxf(worst, fabsf(e) * 57.2957795f);
     }
-    return 1;
+    return worst;
+}
+
+uint8_t swerve_chassis_steering_ready(uint8_t coarse)
+{
+    return swerve_chassis_steering_error_deg() <= (coarse ? 15.0f : 5.0f);
 }
 
 void swerve_chassis_init(void)
