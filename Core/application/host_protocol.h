@@ -13,7 +13,9 @@ void host_parser_reset(host_parser_t *parser);
 void host_parser_feed(host_parser_t *parser, const uint8_t *data, size_t length,
                       host_line_callback_t callback, void *context);
 /* Extended wire packets: P,query and T,session,sequence,forward_mm,left_mm,final.
- * kind 0=invalid, 1=legacy relative cm, 2=pose request, 3=absolute OPS goal. */
+ * R,session,id,forward,left is a direction-only response-test request.
+ * kind 0=invalid, 1=legacy relative cm, 2=pose request, 3=absolute OPS goal,
+ * 4=bounded response test (rejected by normal firmware). */
 typedef void (*host_packet_callback_t)(void *context, int kind, const int32_t values[5]);
 void host_parser_feed_packets(host_parser_t *parser, const uint8_t *data, size_t length,
                               host_packet_callback_t callback, void *context);

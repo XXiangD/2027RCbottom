@@ -11,6 +11,17 @@
 #include "imu_filter.h"
 #include "host_comm.h"
 #include "scheduler.h"
+#include "response_test.h"
+#if VISION_NO_OPS_RESPONSE_TEST
+#include "CAN_receive.h"
+static uint8_t response_can_ok = 1;
+static uint8_t response_frames_live = 1;
+static float response_steering_error;
+static int16_t response_rpm;
+static motor_measure_t response_motors[4];
+uint8_t CAN_copy_drive_feedback(uint8_t i, motor_measure_t *m)
+{ if (i >= 4) return 0; *m=response_motors[i]; return 1; }
+#endif
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -48,13 +59,30 @@ HAL_StatusTypeDef ops_reset_position(void)
 void swerve_chassis_init(void) {}
 void swerve_chassis_set_auto_protection(uint8_t enabled, uint32_t t)
 { (void)t; protection = enabled; }
-uint8_t swerve_chassis_feedback_ready(uint32_t t) { (void)t; return 1; }
+uint8_t swerve_chassis_feedback_ready(uint32_t t) { (void)t;
+#if VISION_NO_OPS_RESPONSE_TEST
+    return response_can_ok;
+#else
+    return 1;
+#endif
+}
 uint8_t swerve_chassis_steering_ready(uint8_t coarse) { (void)coarse; return 1; }
-float swerve_chassis_steering_error_deg(void) { return 0; }
+float swerve_chassis_steering_error_deg(void) {
+#if VISION_NO_OPS_RESPONSE_TEST
+    return response_steering_error;
+#else
+    return 0;
+#endif
+}
 uint8_t swerve_chassis_drive_limited(void) { return drive_limited; }
 uint8_t swerve_chassis_prepare_translation(float vx, float vy)
 {
-    if (vision) return 1;
+    if (vision) {
+#if VISION_NO_OPS_RESPONSE_TEST
+        manual_vx=manual_vy=manual_wz=0;
+#endif
+        return 1;
+    }
     assert(fabsf(vy) < .001f);
     assert(g_auto_route.route_index < 2);
     assert(g_auto_route.route_index ? vx < 0 : vx > 0);
@@ -79,7 +107,12 @@ void swerve_chassis_set_velocity(float vx, float vy, float wz)
     command = vx * MOTION_FULL_SPEED_MM_S * drive_scale;
     presteer_start = 0;
 }
-void swerve_chassis_home(void) { command = 0; }
+void swerve_chassis_home(void) { command = 0;
+#if VISION_NO_OPS_RESPONSE_TEST
+    manual_vx=manual_vy=manual_wz=0;
+#endif
+}
+void swerve_chassis_stop(void) { command=manual_vx=manual_vy=manual_wz=0; }
 void swerve_chassis_set_drive_scale(float scale) { drive_scale=scale; }
 void swerve_chassis_update(void) {}
 void led_init(void) {}
@@ -158,10 +191,19 @@ void kalman_filter_accel(float a, float *v, float *b, int axis)
 static void tick(void)
 {
     ++now;
+#if VISION_NO_OPS_RESPONSE_TEST
+    /* Broken OPS for this entire scenario; only real CAN-shaped feedback advances. */
+    if (response_can_ok && response_frames_live) for (unsigned i=0;i<4;++i) {
+        response_motors[i].speed_rpm=response_rpm;
+        response_motors[i].last_rx_ms=now;
+        ++response_motors[i].rx_cnt;
+    }
+#else
     if (now % 10 == 0) {
         if (reset_pending) { y = 0; reset_pending = 0; }
         ops = (ops_position_t){.y=y, .sample_ms=now, .sequence=++g_ops_link.frames, .valid=1};
     }
+#endif
     robot_control_tick(now - 4000);
     float dv = (gain*command-speed) * .001f/.08f;
     float limit = (speed*dv >= 0 ? accel_limit : MOTION_BRAKE_MM_S2) * .001f;
@@ -208,6 +250,11 @@ static void test_manual(void)
     rc.rc.ch[0]=10;tick();assert(manual_wz==0);
     rc.rc.ch[0]=0;tick();assert(manual_wz==0);
     puts("manual translation rotated 180 degrees both ways; yaw, deadband and scale 0/1/2 preserved");
+#if !VISION_NO_OPS_RESPONSE_TEST
+    int32_t test_request[5]={1,1,1,0,0};
+    robot_control_host_packet(4,test_request);
+    assert(strstr(last_reply,"test_disabled"));
+#endif
 }
 
 static void send_coordinate(int32_t forward, int32_t left)
@@ -303,9 +350,74 @@ static void test_rolling(void)
     online=0; ticks(20); robot_control_host_packet(3,target); assert(strstr(last_reply,"not_armed"));
     puts("rolling vision: OPS, arming/session/sequence, absolute correction, bounds/window/final lock passed");
 }
+#if VISION_NO_OPS_RESPONSE_TEST
+static void test_response_integration(void)
+{
+    vision=1;
+    rc.rc.s[0]=rc.rc.s[1]=RC_SW_UP;
+    robot_control_init(); robot_control_start(); ticks(30);
+    assert(g_auto_route.mode==3 && !g_auto_route.ops_ready && !ops.valid && zero_count==0);
+    int32_t query[5]={1};
+    robot_control_host_packet(2,query);
+    assert(strstr(last_reply,"RESPONSE_INFO"));
+    rc.rc.s[0]=RC_SW_MID; ticks(2);
+    rc.rc.s[0]=RC_SW_UP; ticks(20);
+    assert(g_response_test.state==RESPONSE_READY);
+    assert(g_auto_route.mode==4 && !g_auto_route.ops_ready);
+    send_coordinate(120,80); ticks(2);
+    assert(manual_vx==0 && manual_vy==0 && g_response_test.state==RESPONSE_READY);
+    int32_t target[5]={g_response_test.session,1,1200,-800,1};
+    robot_control_host_packet(3,target);
+    assert(strstr(last_reply,"response_test_requires_R"));
+    int32_t request[5]={g_response_test.session,1,0,1,0};
+    response_steering_error=30;
+    robot_control_host_packet(4,request);
+    assert(strstr(last_reply,"RESPONSE_RX"));
+    ticks(10); assert(g_response_test.state==RESPONSE_ALIGN && manual_vy==0);
+    response_steering_error=0; tick();
+    assert(g_response_test.state==RESPONSE_DRIVE && protection);
+    assert(fabsf(manual_vy-.05f)<.000001f && manual_vx==0 && manual_wz==0);
+    uint32_t command_time=g_response_test.command_ms;
+    response_rpm=100; ticks(3);
+    assert(g_response_test.wheel_mask==15);
+    assert(g_response_test.first_ms[0]>command_time);
+    robot_control_host_packet(4,request);
+    assert(strstr(last_reply,"rearm_required"));
+    while (g_response_test.state==RESPONSE_DRIVE) tick();
+    assert(now-command_time==RESPONSE_PULSE_MS && manual_vy==0);
+    response_rpm=0; ticks(55);
+    assert(g_response_test.state==RESPONSE_DONE && g_auto_route.state==AUTO_ROUTE_COMPLETE);
+    assert(strstr(last_reply,"RESPONSE_END"));
+    rc.rc.s[0]=RC_SW_MID; ticks(2); rc.rc.s[0]=RC_SW_UP; ticks(2);
+    request[0]=g_response_test.session;
+    robot_control_host_packet(4,request); tick();
+    assert(g_response_test.state==RESPONSE_DRIVE);
+    online=0; tick();
+    assert(g_response_test.fault==RESPONSE_CANCELLED && manual_vy==0);
+    online=1; ticks(20); /* Reconnect with both switches up cannot re-arm. */
+    assert(g_auto_route.mode==3);
+    rc.rc.s[0]=RC_SW_MID; ticks(2); rc.rc.s[0]=RC_SW_UP; ticks(2);
+    request[0]=g_response_test.session;
+    robot_control_host_packet(4,request); tick();
+    response_can_ok=0; tick();
+    assert(g_response_test.fault==RESPONSE_CAN_LOST && manual_vy==0);
+    response_can_ok=1;
+    rc.rc.s[0]=RC_SW_MID; ticks(2); rc.rc.s[0]=RC_SW_UP; ticks(2);
+    request[0]=g_response_test.session;
+    robot_control_host_packet(4,request); tick();
+    response_frames_live=0; ticks(51);
+    assert(g_response_test.fault==RESPONSE_CAN_LOST && manual_vy==0);
+    assert(!ops.valid && zero_count==0);
+    puts("no-OPS robot integration: arming edge, explicit protocol, bounded pulse, per-wheel timing, RC loss and CAN loss passed");
+}
+#endif
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+#if VISION_NO_OPS_RESPONSE_TEST
+    if (!strcmp(argv[1], "response")) { test_response_integration(); return 0; }
+#endif
     if (!strcmp(argv[1], "rolling")) { test_rolling(); return 0; }
     if (!strcmp(argv[1], "vision")) { test_vision(); return 0; }
     if (!strcmp(argv[1], "manual")) { test_manual(); return 0; }

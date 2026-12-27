@@ -13,7 +13,9 @@ static void packet(void *context, int kind, const int32_t values[5])
 static void test_packets(void)
 {
     const char *lines[] = {"P,42\n", "T,12,2,1200,-800,1\r\n", "120,80\n",
-                          "T,1,2,2147483648,0,1\n", "T,1,2,3,4,1junk\n", "P,1,2\n"};
+                          "T,1,2,2147483648,0,1\n", "T,1,2,3,4,1junk\n", "P,1,2\n",
+                          "R,7,1,-1,0\r\n", "R,7,1,1\n", "R,7,1,1,0,3\n",
+                          "R,7,1,2147483648,0\n"};
     for (size_t i = 0; i < sizeof lines / sizeof *lines; ++i) {
         for (size_t split = 1; split <= strlen(lines[i]); ++split) {
             host_parser_t p = {0}; count = 0;
@@ -22,8 +24,9 @@ static void test_packets(void)
                 host_parser_feed_packets(&p, (const uint8_t *)lines[i] + j, n, packet, NULL);
             }
             assert(count == 1);
-            assert(packet_kind == (i == 0 ? 2 : i == 1 ? 3 : i == 2 ? 1 : 0));
+            assert(packet_kind == (i == 0 ? 2 : i == 1 ? 3 : i == 2 ? 1 : i == 6 ? 4 : 0));
             if (i == 1) assert(packet_values[0] == 12 && packet_values[2] == 1200 && packet_values[3] == -800);
+            if (i == 6) assert(packet_values[0] == 7 && packet_values[2] == -1 && packet_values[3] == 0);
         }
     }
     puts("OPS/target packet splitting, strict arity and overflow passed");

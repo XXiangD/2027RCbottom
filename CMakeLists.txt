@@ -27,6 +27,16 @@ else()
     add_compile_definitions(OPS_COMM_TEST_ONLY=0)
 endif()
 
+option(VISION_NO_OPS_RESPONSE_TEST "Build bounded CAN wheel-response test without OPS" OFF)
+if(VISION_NO_OPS_RESPONSE_TEST AND OPS_COMM_TEST_ONLY)
+    message(FATAL_ERROR "Choose either OPS communication test or no-OPS response test")
+endif()
+if(VISION_NO_OPS_RESPONSE_TEST)
+    add_compile_definitions(VISION_NO_OPS_RESPONSE_TEST=1)
+else()
+    add_compile_definitions(VISION_NO_OPS_RESPONSE_TEST=0)
+endif()
+
 
 #Uncomment for hardware floating point
 #add_compile_definitions(ARM_MATH_CM4;ARM_MATH_MATRIX_CHECK;ARM_MATH_ROUNDING)

@@ -22,6 +22,10 @@
 #include "position_controller.h"
 #include "motion_config.h"
 #include "diagnostic_event.h"
+#include "response_test.h"
+#if VISION_NO_OPS_RESPONSE_TEST
+#include "CAN_receive.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -56,6 +60,78 @@ static uint8_t diagnostic_steering = 2; /* 0/1 during pre-steer, 2 = not checked
 #define VISION_MAX_CORRECTION_MM 800.0f
 #define VISION_COMMAND_MAX_AGE_MS 250U
 static uint8_t rc_online_last;
+
+#if VISION_NO_OPS_RESPONSE_TEST
+static uint8_t response_sent_command, response_sent_wheels, response_sent_end;
+
+static response_feedback_t response_feedback(void)
+{
+    /* Keep HAL time and all CAN snapshots in one short observation window.
+     * Otherwise an RX IRQ across a millisecond boundary can look "future". */
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t now = HAL_GetTick();
+    response_feedback_t f = {.valid=swerve_chassis_feedback_ready(now),
+        .steering_error_deg=swerve_chassis_steering_error_deg()};
+    for (uint8_t i = 0; i < 4; ++i) {
+        motor_measure_t motor = {0};
+        if (!CAN_copy_drive_feedback(i, &motor) || !motor.rx_cnt ||
+            now - motor.last_rx_ms > 50U) f.valid = 0;
+        f.rpm[i] = motor.speed_rpm;
+        f.count[i] = motor.rx_cnt;
+        f.rx_ms[i] = motor.last_rx_ms;
+    }
+    __set_PRIMASK(mask);
+    return f;
+}
+static void response_reports(void)
+{
+    char line[128];
+    if (g_response_test.commanded && !response_sent_command) {
+        int n = snprintf(line, sizeof(line), "RESPONSE_CMD %ld %ld %lu\r\n",
+            (long)g_response_test.session, (long)g_response_test.id,
+            (unsigned long)g_response_test.command_ms);
+        uart_queue_send(line, (uint16_t)n);
+        response_sent_command = 1;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        if ((g_response_test.wheel_mask & (1U << i)) && !(response_sent_wheels & (1U << i))) {
+            int n = snprintf(line, sizeof(line), "RESPONSE_WHEEL %ld %ld %u %lu %lu %lu\r\n",
+                (long)g_response_test.session, (long)g_response_test.id, i,
+                (unsigned long)g_response_test.first_ms[i],
+                (unsigned long)g_response_test.confirm_ms[i],
+                (unsigned long)g_response_test.observed_ms[i]);
+            uart_queue_send(line, (uint16_t)n);
+            response_sent_wheels |= (uint8_t)(1U << i);
+        }
+    }
+    if (!response_sent_end && (g_response_test.state == RESPONSE_DONE ||
+                              g_response_test.state == RESPONSE_FAULT)) {
+        int n = snprintf(line, sizeof(line), "RESPONSE_END %ld %ld %lu %u %u %u %lu\r\n",
+            (long)g_response_test.session, (long)g_response_test.id,
+            (unsigned long)HAL_GetTick(), (unsigned)g_response_test.state,
+            g_response_test.wheel_mask, (unsigned)g_response_test.fault,
+            (unsigned long)g_host_comm.tx_dropped);
+        uart_queue_send(line, (uint16_t)n);
+        response_sent_end = 1;
+    }
+}
+static void response_chassis_update(void)
+{
+    /* Set the intended steering target BEFORE measuring its error. */
+    if (g_response_test.state == RESPONSE_ALIGN)
+        swerve_chassis_prepare_translation(g_response_test.forward * 100.0f,
+                                           g_response_test.left * 100.0f);
+    response_feedback_t feedback = response_feedback();
+    response_output_t out = response_test_update(&feedback, HAL_GetTick());
+    swerve_chassis_set_drive_scale(1.0f);
+    if (out.cut) swerve_chassis_stop();
+    else if (!out.presteer)
+        swerve_chassis_set_velocity(out.forward * out.speed, out.left * out.speed, 0.0f);
+    if (g_response_test.state == RESPONSE_DONE) g_auto_route.state = AUTO_ROUTE_COMPLETE;
+    if (g_response_test.state == RESPONSE_FAULT) g_auto_route.state = AUTO_ROUTE_MOTION_FAULT;
+}
+#endif
 
 #define OPS_BOOT_WAIT_MS       16000U
 #define OPS_ZERO_RETRY_MS      500U
@@ -209,7 +285,7 @@ static void remote_update(void)
         g_auto_route.state = AUTO_ROUTE_IDLE;
         if (s == RC_SW_UP && left == RC_SW_UP) {
             control_mode = 3;
-            if (ops_zeroed) {
+            if (ops_zeroed || VISION_NO_OPS_RESPONSE_TEST) {
                 position_controller_reset();
                 position_controller_use_vision_profile();
                 vision_frame_at_entry = g_host_comm.valid_lines;
@@ -218,6 +294,10 @@ static void remote_update(void)
                 vision_stream = vision_final = 0;
                 g_auto_route.state = AUTO_ROUTE_WAIT_COMMAND;
                 control_mode = 4;
+#if VISION_NO_OPS_RESPONSE_TEST
+                response_test_arm(vision_session);
+                response_sent_command = response_sent_wheels = response_sent_end = 0;
+#endif
             }
         } else if (s == RC_SW_UP) {
             control_mode = 1;
@@ -235,6 +315,7 @@ static void remote_update(void)
 // OPS 上电需要静止初始化。仅在失能时做初始归零，确认后绿闪。
 static void ops_zero_update(void)
 {
+    if (VISION_NO_OPS_RESPONSE_TEST) return;
     if (ops_zeroed || control_mode != 3 || current_time_stamp < OPS_BOOT_WAIT_MS) {
         return;
     }
@@ -382,6 +463,10 @@ static void auto_chassis_update(void)
  * 主控制与 CDC_Poll_FS 都在 main 前台运行，读取坐标不会与解析并发。 */
 static void vision_chassis_update(void)
 {
+#if VISION_NO_OPS_RESPONSE_TEST
+    response_chassis_update();
+    return;
+#endif
     if (g_auto_route.state == AUTO_ROUTE_WAIT_COMMAND) {
         swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
         ops_position_t pos;
@@ -419,6 +504,47 @@ static void vision_chassis_update(void)
 
 void robot_control_host_packet(int kind, const int32_t v[5])
 {
+#if VISION_NO_OPS_RESPONSE_TEST
+    uint32_t response_now = HAL_GetTick();
+    char response_line[128];
+    const RC_ctrl_t *response_rc = get_remote_control_point();
+    uint8_t response_armed = control_mode == 4 && remote_control_is_online() && response_rc &&
+        response_rc->rc.s[0] == RC_SW_UP && response_rc->rc.s[1] == RC_SW_UP;
+    if (kind == 2) {
+        response_feedback_t f = response_feedback();
+        uint8_t ready = response_armed && g_response_test.state == RESPONSE_READY && f.valid;
+        for (unsigned i = 0; i < 4; ++i)
+            if (f.rpm[i] > RESPONSE_STOP_RPM || f.rpm[i] < -RESPONSE_STOP_RPM) ready = 0;
+        int n = snprintf(response_line, sizeof(response_line),
+            "RESPONSE_INFO %ld %ld %u %u %u %u\r\n", (long)v[0], (long)vision_session,
+            ready, (unsigned)g_response_test.state, (unsigned)RESPONSE_RPM, RESPONSE_PULSE_MS);
+        uart_queue_send(response_line, (uint16_t)n);
+    } else if (kind == 4) {
+        response_feedback_t f = response_feedback();
+        const char *reason = response_armed ? response_test_start(v[0], v[1], v[2], v[3],
+            &f, response_now) : "not_armed";
+        int n;
+        if (reason) n = snprintf(response_line, sizeof(response_line),
+            "RESPONSE_REJECT %ld %ld %s\r\n", (long)v[0], (long)v[1], reason);
+        else {
+            n = snprintf(response_line, sizeof(response_line), "RESPONSE_RX %ld %ld %lu\r\n",
+                (long)v[0], (long)v[1], (unsigned long)response_now);
+            g_auto_route.state = AUTO_ROUTE_MOVING;
+        }
+        uart_queue_send(response_line, (uint16_t)n);
+    } else if (kind == 3) {
+        int n = snprintf(response_line, sizeof(response_line),
+            "TARGET %ld %ld REJECTED response_test_requires_R\r\n", (long)v[0], (long)v[1]);
+        uart_queue_send(response_line, (uint16_t)n);
+    }
+    return;
+#else
+    if (kind == 4) {
+        static const char disabled[] = "RESPONSE_REJECT 0 0 test_disabled\r\n";
+        uart_queue_send(disabled, sizeof(disabled) - 1U);
+        return;
+    }
+#endif
     ops_position_t pos;
     ops_copy_position(&pos);
     uint32_t now = HAL_GetTick();
@@ -503,6 +629,7 @@ static long diagnostic_integer(float value)
 }
 static void vision_diagnostics(void)
 {
+    if (VISION_NO_OPS_RESPONSE_TEST) return;
     static int32_t session = -1;
     static uint32_t last_ms, last_sequence, last_event_ms, last_steer_ms, signature = UINT32_MAX;
     static uint8_t active, moving, moving_frames, capture_started;
@@ -672,7 +799,7 @@ void robot_control_init(void)
     remote_control_init();              // 遥控器初始化(USART3 DMA + 空闲中断)
 
     swerve_chassis_init();              // 舵轮底盘初始化
-    ops_positioning_init();             // OPS 码盘初始化
+    if (!VISION_NO_OPS_RESPONSE_TEST) ops_positioning_init(); // 测速分支不启动OPS接收
     position_controller_init();         // 位置控制器初始化
 
 }
@@ -691,16 +818,22 @@ void robot_control_tick(uint32_t tick_ms)
 {
     current_time_stamp = tick_ms;
 
-    ops_positioning_poll();
+    if (!VISION_NO_OPS_RESPONSE_TEST) ops_positioning_poll();
 
     /* ---- 1kHz 控制链 ---- */
     imu_update();             // BMI088 读取
     remote_update();          // 遥控器 + 模式选择
+#if VISION_NO_OPS_RESPONSE_TEST
+    if (control_mode != 4) response_test_cancel();
+#endif
     ops_zero_update();        // 失能期间完成初始归零
     swerve_chassis_set_auto_protection(control_mode == 2 || control_mode == 4, HAL_GetTick());
     diagnostic_steering = 2;
     state_machine_update();   // 状态机 + 舵轮解算
     swerve_chassis_update();  // 舵轮底盘更新
+#if VISION_NO_OPS_RESPONSE_TEST
+    response_reports();
+#endif
     vision_diagnostics();
     for (uint8_t axis = 0; axis < 3; ++axis) {
         kalman_filter_accel(accel[axis], &accel_true[axis], &accel_bias[axis], axis);

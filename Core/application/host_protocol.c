@@ -74,6 +74,7 @@ void host_parser_feed_packets(host_parser_t *parser, const uint8_t *data, size_t
                 if (n >= 2 && parser->line[1] == ',') {
                     if (parser->line[0] == 'P') { kind = 2; count = 1; pos = 2; }
                     if (parser->line[0] == 'T') { kind = 3; count = 5; pos = 2; }
+                    if (parser->line[0] == 'R') { kind = 4; count = 4; pos = 2; }
                 }
                 for (int k = 0; valid && k < count; ++k) {
                     if (k && (pos == n || parser->line[pos++] != ',')) valid = 0;
