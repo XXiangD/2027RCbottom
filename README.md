@@ -1,8 +1,5 @@
 # 2027bottom：视觉底盘低延迟重构
 
-OPS 故障时的独立起步测速：见 [无码盘电机响应测试](docs/NO_OPS_RESPONSE_TEST.md)。
-新增 `VISION_NO_OPS_RESPONSE_TEST` 默认关闭；它只执行限时起步，不替代完整视觉定位。
-
 本目录从 `RM-C-board-volleyball` 的 `f9f8b16` 独立复制，分支 `refactor/vision-launch`。
 当前更改与原项目分离。新构建产物为 `build/2027bottom.elf/.bin/.hex`。
 

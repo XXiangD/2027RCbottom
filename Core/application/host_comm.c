@@ -3,7 +3,6 @@
 #include "main.h"
 #include "usbd_cdc_if.h"
 #include "robot_control.h"
-#include "response_test.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -71,12 +70,6 @@ void host_comm_send_diagnostic(const char *data, uint16_t length)
 static void line_received(void *context, int valid, int32_t y, int32_t x)
 {
     (void)context;
-#if VISION_NO_OPS_RESPONSE_TEST
-    (void)valid; (void)y; (void)x;
-    static const char requires_test[] = "ERR response_test_requires_R\r\n";
-    uart_queue_send(requires_test, sizeof(requires_test) - 1U);
-    return;
-#endif
     char reply[80];
     if (valid) {
         uint32_t mask = __get_PRIMASK();
@@ -96,7 +89,7 @@ static void line_received(void *context, int valid, int32_t y, int32_t x)
 }
 static void packet_received(void *context, int kind, const int32_t values[5])
 {
-    if (kind >= 2 && kind <= 4) robot_control_host_packet(kind, values);
+    if (kind == 2 || kind == 3) robot_control_host_packet(kind, values);
     else line_received(context, kind == 1, values[0], values[1]);
 }
 void host_comm_receive(const uint8_t *data, uint32_t length)

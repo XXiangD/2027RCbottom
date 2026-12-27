@@ -93,16 +93,6 @@ static motor_measure_t motor_chassis[8];  /* [0-3]: CAN1 M3508 驱动轮，[4-7]
 /* CAN2 上的额外电机（击球臂/蓄力等，当前版本未使用） */
 static motor_measure_t motor_can2[4];
 
-uint8_t CAN_copy_drive_feedback(uint8_t index, motor_measure_t *result)
-{
-    if (index >= 4 || !result) return 0;
-    uint32_t mask = __get_PRIMASK();
-    __disable_irq();
-    *result = motor_chassis[index];
-    __set_PRIMASK(mask);
-    return 1;
-}
-
 static CAN_TxHeaderTypeDef  gimbal_tx_message;
 static uint8_t              gimbal_can_send_data[8];
 static CAN_TxHeaderTypeDef  chassis_tx_message;

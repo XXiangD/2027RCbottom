@@ -87,7 +87,7 @@ int main(void)
   /* MCU Configuration--------------------------------------------------------*/
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
-  HAL_Init();  // 初始化 STM32 HAL 库的基础运行环境
+  HAL_Init();
 
   /* USER CODE BEGIN Init */
 
@@ -107,10 +107,10 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART3_UART_Init();
   MX_CAN2_Init();
-  MX_SPI1_Init();       // 初始化 SPI1 通信外设，SPI1 是 STM32 内部的一个硬件通信模块，负责按 SPI 协议与外部芯片交换数据
-  MX_TIM10_Init();      // 初始化 TIM10 定时器及 PWM 配置
-  host_comm_init();     // 初始化上位机通信的软件状态，接收到的坐标，记录目前还没收到内容，当前底盘状态
-  MX_USB_DEVICE_Init(); // 初始化并启动 USB 设备
+  MX_SPI1_Init();
+  MX_TIM10_Init();
+  host_comm_init();
+  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
 #if OPS_COMM_TEST_ONLY
     ops_comm_test_init();

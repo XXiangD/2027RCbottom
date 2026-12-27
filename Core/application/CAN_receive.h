@@ -80,9 +80,6 @@ typedef struct
     uint32_t rx_cnt;        /* 收到的反馈帧计数，0 表示电机从未在线 */
 } motor_measure_t;
 
-/* Coherent feedback snapshot for event timing in foreground diagnostics. */
-uint8_t CAN_copy_drive_feedback(uint8_t index, motor_measure_t *result);
-
 
 /**
   * @brief          GM6020 转向电机 CAN2 0x1FF
