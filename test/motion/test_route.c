@@ -4,7 +4,7 @@
 #include "position_controller.h"
 #include "motion_config.h"
 #include "remote_control.h"
-#include "ops_positioning.h"
+#include "chassis_odometry.h"
 #include "swerve_chassis.h"
 #include "swerve_module.h"
 #include "led_indicator.h"
@@ -33,8 +33,7 @@ static RC_ctrl_t rc;
 static uint8_t online = 1, stalled, manual, drive_limited, vision;
 volatile int32_t uart_x, uart_y;
 volatile host_comm_debug_t g_host_comm;
-static ops_position_t ops;
-volatile ops_link_stats_t g_ops_link;
+static chassis_pose_t odom;
 static float y, speed, command, accel_limit = MOTION_ACCEL_MM_S2, peak;
 static uint8_t reset_pending, protection;
 static uint32_t presteer_start;
@@ -46,15 +45,20 @@ void can_filter_init(void) {}
 void remote_control_init(void) {}
 const RC_ctrl_t *get_remote_control_point(void) { return &rc; }
 uint8_t remote_control_is_online(void) { return online; }
-void ops_positioning_init(void) {}
-void ops_positioning_poll(void) {}
-void ops_copy_position(ops_position_t *p) { *p = ops; }
-HAL_StatusTypeDef ops_reset_position(void)
+void chassis_odometry_init(void) {}
+void chassis_odometry_update(uint32_t now_ms, float gyro_z_rad_s,
+                             uint8_t imu_valid, uint8_t allow_zeroing)
+{ (void)now_ms; (void)gyro_z_rad_s; (void)imu_valid; (void)allow_zeroing; }
+void chassis_odometry_copy(chassis_pose_t *pose) { *pose = odom; }
+uint8_t chassis_odometry_ready(void) { return 1; }
+uint8_t chassis_odometry_zero(uint32_t now_ms)
 {
     assert(fabsf(speed) <= MOTION_STOP_SPEED_MM_S);
-    reset_pending = 1;
+    odom.x = odom.y = odom.angle = 0.0f;
+    odom.sample_ms = now_ms;
+    odom.valid = 1;
     ++zero_count;
-    return HAL_OK;
+    return 1;
 }
 void swerve_chassis_init(void) {}
 void swerve_chassis_set_auto_protection(uint8_t enabled, uint32_t t)
@@ -200,8 +204,7 @@ static void tick(void)
     }
 #else
     if (now % 10 == 0) {
-        if (reset_pending) { y = 0; reset_pending = 0; }
-        ops = (ops_position_t){.y=y, .sample_ms=now, .sequence=++g_ops_link.frames, .valid=1};
+        odom = (chassis_pose_t){.y=y, .sample_ms=now, .sequence=odom.sequence+1U, .valid=1};
     }
 #endif
     robot_control_tick(now - 4000);
@@ -216,11 +219,11 @@ static void tick(void)
 static void ticks(unsigned n) { while(n--) tick(); }
 static void boot_and_arm(void)
 {
-    /* Down at boot/reconnection must not auto-start, even after OPS is ready. */
+    /* Down at boot/reconnection must not auto-start, even after odometry is ready. */
     rc.rc.s[0] = RC_SW_DOWN;
     robot_control_init(); robot_control_start();
     ticks(16500);
-    assert(g_auto_route.ops_ready && zero_count == 1);
+    assert(g_auto_route.odometry_ready && zero_count == 1);
     assert(command == 0 && g_auto_route.state == AUTO_ROUTE_IDLE);
     online = 0; ticks(30); online = 1; ticks(50);
     assert(command == 0 && zero_count == 1 && g_auto_route.mode == 3);
@@ -271,7 +274,7 @@ static void test_vision(void)
     robot_control_init(); robot_control_start();
     send_coordinate(120, 80);
     ticks(16500);
-    assert(g_auto_route.mode == 3 && g_auto_route.ops_ready);
+    assert(g_auto_route.mode == 3 && g_auto_route.odometry_ready);
     rc.rc.s[1] = RC_SW_MID; ticks(20);
     assert(g_auto_route.mode == 1);
     rc.rc.s[1] = RC_SW_UP; ticks(50);
@@ -300,7 +303,7 @@ static void test_vision(void)
     send_coordinate(INT32_MAX, INT32_MIN); ticks(20);
     assert(g_auto_route.state == AUTO_ROUTE_MOTION_FAULT);
     assert(manual_vx == 0 && manual_vy == 0);
-    // A nonzero heading rotates body-relative forward/left into OPS coordinates.
+    // A nonzero heading rotates body-relative forward/left into field coordinates.
     rc.rc.s[0] = RC_SW_MID; ticks(20);
     rc.rc.s[0] = RC_SW_UP; ticks(20);
     ops.angle = 90; send_coordinate(20, -80); tick();
@@ -348,7 +351,7 @@ static void test_rolling(void)
     robot_control_host_packet(3,target); assert(strstr(last_reply,"correction_window"));
     assert(g_auto_route.target[1]==0);
     online=0; ticks(20); robot_control_host_packet(3,target); assert(strstr(last_reply,"not_armed"));
-    puts("rolling vision: OPS, arming/session/sequence, absolute correction, bounds/window/final lock passed");
+    puts("rolling vision: odometry, arming/session/sequence, absolute correction, bounds/window/final lock passed");
 }
 #if VISION_NO_OPS_RESPONSE_TEST
 static void test_response_integration(void)

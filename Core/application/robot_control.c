@@ -3,7 +3,7 @@
   * @file    robot_control.c
   * @brief   主控制链、状态机、遥测和外部触发处理
   *
-  *   robot_control_tick() 每个 1kHz 节拍更新遥控、OPS 自动往返和底盘控制。
+  *   robot_control_tick() 每个 1kHz 节拍更新遥控、编码器/IMU 里程计和底盘控制。
   ******************************************************************************
   */
 #include "robot_control.h"
@@ -18,7 +18,7 @@
 #include "host_comm.h"
 #include "swerve_chassis.h"
 #include "swerve_module.h"
-#include "ops_positioning.h"
+#include "chassis_odometry.h"
 #include "position_controller.h"
 #include "motion_config.h"
 #include "diagnostic_event.h"
@@ -47,7 +47,7 @@ typedef struct {
 static const RC_ctrl_t *rc_ctrl_point;               // 遥控器数据指针
 static uint32_t current_time_stamp;
 
-// 1=遥控、2=OPS路线、3=失能、4=视觉相对位移。自动模式均需拨杆边沿使能。
+// 1=遥控、2=自动路线、3=失能、4=视觉相对位移。自动模式均需拨杆边沿使能。
 static int control_mode = 3;
 static char rc_sw_last, rc_left_last;
 static uint32_t vision_frame_at_entry;
@@ -132,27 +132,16 @@ static void response_chassis_update(void)
     if (g_response_test.state == RESPONSE_FAULT) g_auto_route.state = AUTO_ROUTE_MOTION_FAULT;
 }
 #endif
-
-#define OPS_BOOT_WAIT_MS       16000U
-#define OPS_ZERO_RETRY_MS      500U
 #define AUTO_REZERO_TIMEOUT_MS 3000U
-#define OPS_ZERO_XY_MM         2.0f
-#define OPS_ZERO_ANGLE_DEG     1.0f
-static uint8_t ops_zeroed;
-
-// 上电归零与每轮出发归零共用发送/确认逻辑，必须收到指令之后的新帧。
-typedef struct {
-    uint8_t sent;
-    uint32_t sent_ms;
-    uint32_t sent_frame;
-} ops_zero_request_t;
-static ops_zero_request_t zero_request;
+static uint8_t odom_ready;
+static uint8_t imu_ready;
 static uint32_t auto_rezero_enter_ms;
-static ops_position_t rezero_previous;
+static chassis_pose_t rezero_previous;
 static uint32_t rezero_stationary_since;
 static uint8_t rezero_have_sample, rezero_stationary;
 
-// OPS 坐标：X 右、Y 前，单位 mm / 度。每次拨入自动，当前位置重新定义为 (0,0,0)。
+// 里程计坐标：X 右、Y 前，单位 mm / 度，与原 AGX/USB 坐标帧一致。
+// 每次拨入自动，当前位置重新定义为 (0,0,0)。
 // 6m 直线往返；每端停稳后驻留 1s。起点前方必须留出整段空间和缓冲。
 #define ROUTE_DWELL_MS         1000U
 static const float route[][3] = {
@@ -167,9 +156,7 @@ volatile auto_route_debug_t g_auto_route;
 
 // BMI088 读数与加速度滤波
 static fp32 accel[3];
-#ifndef SKIP_BMI088
 static fp32 gyro[3], temp;
-#endif
 static float accel_true[3], accel_bias[3];
 
 static void route_set_target(void)
@@ -195,30 +182,9 @@ static void auto_mode_enter(void)
     auto_route_debug_t empty = {0};
     g_auto_route = empty;
     g_auto_route.state = AUTO_ROUTE_ZEROING;
-    memset(&zero_request, 0, sizeof(zero_request));
     auto_rezero_enter_ms = current_time_stamp;
     rezero_have_sample = rezero_stationary = 0;
     position_controller_reset();
-}
-
-// 返回 1 表示新反馈已确认归零；否则每 500 ms 重试一次 ACT0。
-static uint8_t ops_zero_step(const ops_position_t *pos)
-{
-    if (zero_request.sent && pos->valid &&
-        pos->sequence != zero_request.sent_frame &&
-        fabsf(pos->x) <= OPS_ZERO_XY_MM && fabsf(pos->y) <= OPS_ZERO_XY_MM &&
-        fabsf(pos->angle) <= OPS_ZERO_ANGLE_DEG) {
-        return 1;
-    }
-    if (pos->valid && (!zero_request.sent ||
-        current_time_stamp - zero_request.sent_ms >= OPS_ZERO_RETRY_MS)) {
-        if (ops_reset_position() == HAL_OK) {
-            zero_request.sent = 1;
-            zero_request.sent_ms = current_time_stamp;
-            zero_request.sent_frame = g_ops_link.frames;
-        }
-    }
-    return 0;
 }
 
 // 摇杆死区：|归一化值| < 5% 视为 0，消除摇杆中位抖动
@@ -248,7 +214,7 @@ static int read_remote_input(remote_input_t *input)
 static void imu_update(void)
 {
 #ifndef SKIP_BMI088
-    BMI088_read(gyro, accel, &temp);
+    if (imu_ready) BMI088_read(gyro, accel, &temp);
 #endif
 }
 
@@ -285,7 +251,7 @@ static void remote_update(void)
         g_auto_route.state = AUTO_ROUTE_IDLE;
         if (s == RC_SW_UP && left == RC_SW_UP) {
             control_mode = 3;
-            if (ops_zeroed || VISION_NO_OPS_RESPONSE_TEST) {
+            if (odom_ready || VISION_NO_OPS_RESPONSE_TEST) {
                 position_controller_reset();
                 position_controller_use_vision_profile();
                 vision_frame_at_entry = g_host_comm.valid_lines;
@@ -301,7 +267,7 @@ static void remote_update(void)
             }
         } else if (s == RC_SW_UP) {
             control_mode = 1;
-        } else if (s == RC_SW_DOWN && ops_zeroed) {
+        } else if (s == RC_SW_DOWN && odom_ready) {
             auto_mode_enter();
             control_mode = 2;
         } else {
@@ -310,21 +276,6 @@ static void remote_update(void)
     }
     rc_sw_last = s;
     rc_left_last = left;
-}
-
-// OPS 上电需要静止初始化。仅在失能时做初始归零，确认后绿闪。
-static void ops_zero_update(void)
-{
-    if (VISION_NO_OPS_RESPONSE_TEST) return;
-    if (ops_zeroed || control_mode != 3 || current_time_stamp < OPS_BOOT_WAIT_MS) {
-        return;
-    }
-    ops_position_t pos;
-    ops_copy_position(&pos);
-    if (ops_zero_step(&pos)) {
-        ops_zeroed = 1;
-        led_set_running();
-    }
 }
 
 // mode 1：遥控舵轮底盘
@@ -344,13 +295,13 @@ static void manual_chassis_update(void)
     float speed_mult = input.speed + 1.0f;
 
     swerve_chassis_set_drive_scale(speed_mult);
-    /* Rotate RC translation axes by 180 degrees; retain the yaw mapping.
-     * Automatic/vision coordinates use their separate control path. */
-    swerve_chassis_set_velocity(-input.ly, input.lx, -input.rx);
+    /* The drive polarity map was corrected against physical wheel direction.
+     * Negate all RC axes here to preserve the established manual response. */
+    swerve_chassis_set_velocity(input.ly, -input.lx, input.rx);
 }
 
 // 规划器确认位置与速度都达标后，再驻留 ROUTE_DWELL_MS。
-static void route_update(const ops_position_t *pos)
+static void route_update(const chassis_pose_t *pos)
 {
     if (!position_controller_reached()) {
         g_auto_route.state = AUTO_ROUTE_MOVING;
@@ -380,8 +331,8 @@ static void route_update(const ops_position_t *pos)
 
 static void auto_chassis_update(void)
 {
-    ops_position_t pos;
-    ops_copy_position(&pos);
+    chassis_pose_t pos;
+    chassis_odometry_copy(&pos);
 
     if (g_auto_route.state == AUTO_ROUTE_ZEROING) {
         swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
@@ -401,13 +352,11 @@ static void auto_chassis_update(void)
             rezero_have_sample = 1;
         }
         if (!pos.valid) rezero_stationary = 0;
-        /* Once ACT0 was sent, its coordinate jump isn't physical motion. */
-        uint8_t zero_allowed = zero_request.sent ||
-            (rezero_stationary && current_time_stamp - rezero_stationary_since >= 200U);
-        if (zero_allowed && ops_zero_step(&pos)) {
+        if (rezero_stationary && current_time_stamp - rezero_stationary_since >= 200U &&
+            chassis_odometry_zero(HAL_GetTick())) {
             route_start();
         } else if (current_time_stamp - auto_rezero_enter_ms >= AUTO_REZERO_TIMEOUT_MS) {
-            // 不能确认 (0,0,0) 就结束本次尝试；重新拨入自动可重试。
+            // 不能确认编码器/IMU 静止归零就结束本次尝试；重新拨入自动可重试。
             g_auto_route.state = AUTO_ROUTE_ZERO_FAILED;
             control_mode = 3;
         }
@@ -444,7 +393,7 @@ static void auto_chassis_update(void)
         diagnostic_steering = feedback.steering_ready;
     }
     float vx, vy, wz;
-    /* OPS timestamps use HAL tick, not the separate TIM6 scheduler epoch. */
+    /* Odometry timestamps use HAL tick, not the separate TIM6 scheduler epoch. */
     position_controller_update(&feedback, HAL_GetTick(), &vx, &vy, &wz);
     if (position_controller_faulted()) g_auto_route.state = AUTO_ROUTE_MOTION_FAULT;
     else if (control_mode == 4) {
@@ -469,8 +418,8 @@ static void vision_chassis_update(void)
 #endif
     if (g_auto_route.state == AUTO_ROUTE_WAIT_COMMAND) {
         swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
-        ops_position_t pos;
-        ops_copy_position(&pos);
+        chassis_pose_t pos;
+        chassis_odometry_copy(&pos);
         uint32_t now = HAL_GetTick();
         position_feedback_t idle_feedback = {
             .x=pos.x, .y=pos.y, .angle=pos.angle, .angular_rate=pos.angular_rate,
@@ -483,7 +432,7 @@ static void vision_chassis_update(void)
         if (now - g_host_comm.last_frame_ms > VISION_COMMAND_MAX_AGE_MS ||
             !pos.valid || now - pos.sample_ms > MOTION_FEEDBACK_TIMEOUT_MS) return;
 
-        // 输入单位 cm：第一值前为正，第二值左为正；OPS X右、Y前，单位mm。
+        // 输入单位 cm：第一值前为正，第二值左为正；里程计坐标为右/前，单位mm。
         float forward = (float)uart_y * 10.0f;
         float left = (float)uart_x * 10.0f;
         float h = MOTION_ANGLE_SIGN * pos.angle * 0.01745329252f;
@@ -545,15 +494,15 @@ void robot_control_host_packet(int kind, const int32_t v[5])
         return;
     }
 #endif
-    ops_position_t pos;
-    ops_copy_position(&pos);
+    chassis_pose_t pos;
+    chassis_odometry_copy(&pos);
     uint32_t now = HAL_GetTick();
     uint32_t age = now - pos.sample_ms;
-    uint8_t pose_ready = ops_zeroed && pos.valid && age <= MOTION_FEEDBACK_TIMEOUT_MS;
+    uint8_t pose_ready = odom_ready && pos.valid && age <= MOTION_FEEDBACK_TIMEOUT_MS;
     char reply[128];
     if (kind == 2) {
         if (v[0] <= 0) return;
-        /* Integer telemetry: OPS X-right/Y-forward mm, heading millidegrees. */
+        /* Integer telemetry: local odometry X-right/Y-forward mm, heading millidegrees. */
         int stage = vision_final ? 2 : (vision_stream ? 1 : 0);
         if (vision_stream && now - vision_started_ms > VISION_CORRECTION_WINDOW_MS) stage = 3;
         int n = snprintf(reply, sizeof(reply), "POSE %ld %lu %ld %ld %ld %u %d %ld %d\r\n",
@@ -566,7 +515,7 @@ void robot_control_host_packet(int kind, const int32_t v[5])
     if (kind != 3) return;
     const char *status = "REJECTED";
     const char *reason = "not_armed";
-    /* Absolute coordinates in OPS-derived forward/left world axes, mm. */
+    /* Absolute coordinates use the existing x-right/y-forward field frame, mm. */
     float x = -(float)v[3], y = (float)v[2];
     const RC_ctrl_t *rc = get_remote_control_point();
     if (control_mode != 4 || !remote_control_is_online() || !rc ||
@@ -621,7 +570,7 @@ reply_target:
  * E: session,tick,mode,state,steer(2=unchecked),moving,fault.
  * D: session,tick,cmd,measured,accel,remaining,cap,drive_ref,age,limited,dropped.
  * W: session,tick,module,measured_rpm,target_rpm,current_command,limited.
- * X: session,tick,OPS_x,OPS_y,OPS_sequence. All times use HAL tick. */
+ * X: session,tick,odometry_x,odometry_y,odometry_sequence. All times use HAL tick. */
 static long diagnostic_integer(float value)
 {
     if (!isfinite(value)) return 0;
@@ -644,8 +593,8 @@ static void vision_diagnostics(void)
         last_ms = now - 50U;
         last_steer_ms = now - 50U;
     }
-    ops_position_t p;
-    ops_copy_position(&p);
+    chassis_pose_t p;
+    chassis_odometry_copy(&p);
     float speed = hypotf(g_position_debug.measured_vx, g_position_debug.measured_vy);
     if (p.sequence != last_sequence) {
         last_sequence = p.sequence;
@@ -714,7 +663,7 @@ static void vision_diagnostics(void)
     if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
     if (fast_capture) {
         /* Separate record preserves X compatibility. Micrometres are encoding
-         * precision, not a claim of OPS physical resolution. */
+         * precision, not a claim of physical sensor resolution. */
         n = snprintf(line, sizeof(line), "DIAG R %ld %lu %lu %lu %ld %ld %ld\r\n",
             (long)session, (unsigned long)now, (unsigned long)p.sample_ms,
             (unsigned long)p.sequence, diagnostic_integer(p.x * 1000.0f),
@@ -749,13 +698,13 @@ static void state_machine_update(void)
     }
 }
 
-// 调试数据保存在内存中，USART1 专用于 OPS，不在此端口发送文本。
+// 调试数据保存在内存中，不占用外设串口发送文本。
 static void debug_update(void)
 {
-    ops_position_t pos;
-    ops_copy_position(&pos);
+    chassis_pose_t pos;
+    chassis_odometry_copy(&pos);
     g_auto_route.mode = (uint8_t)control_mode;
-    g_auto_route.ops_ready = ops_zeroed;
+    g_auto_route.odometry_ready = odom_ready;
     g_auto_route.position_valid = pos.valid;
     g_auto_route.position[0] = pos.x;
     g_auto_route.position[1] = pos.y;
@@ -789,22 +738,23 @@ void robot_control_init(void)
     led_set_init();                     // 初始化态
     led_update(0);                      // 立即点亮蓝灯(此时调度器尚未启动)
 
-    // BMI088 初始化（调试期间如需跳过，编译时加 -DSKIP_BMI088）
+    // BMI088 失败时保留遥控能力，但里程计自动模式保持未就绪。
 #ifndef SKIP_BMI088
-    while (BMI088_init()) {             // BMI088 初始化(失败则阻塞重试)
-    }
+    imu_ready = (BMI088_init() == BMI088_NO_ERROR);
+#else
+    imu_ready = 0;
 #endif
 
     can_filter_init();                  // CAN 过滤器初始化
     remote_control_init();              // 遥控器初始化(USART3 DMA + 空闲中断)
 
     swerve_chassis_init();              // 舵轮底盘初始化
-    if (!VISION_NO_OPS_RESPONSE_TEST) ops_positioning_init(); // 测速分支不启动OPS接收
+    chassis_odometry_init();            // 编码器 + IMU 本地里程计
     position_controller_init();         // 位置控制器初始化
 
 }
 
-// 初始化完成。LED 保持蓝色，OPS 归零完成后由 ops_zero_update 转绿闪
+// 初始化完成。LED 保持蓝色，编码器/IMU 静止归零后转绿闪。
 void robot_control_start(void)
 {
     led_set_init();
@@ -818,15 +768,12 @@ void robot_control_tick(uint32_t tick_ms)
 {
     current_time_stamp = tick_ms;
 
-    if (!VISION_NO_OPS_RESPONSE_TEST) ops_positioning_poll();
-
     /* ---- 1kHz 控制链 ---- */
     imu_update();             // BMI088 读取
     remote_update();          // 遥控器 + 模式选择
 #if VISION_NO_OPS_RESPONSE_TEST
     if (control_mode != 4) response_test_cancel();
 #endif
-    ops_zero_update();        // 失能期间完成初始归零
     swerve_chassis_set_auto_protection(control_mode == 2 || control_mode == 4, HAL_GetTick());
     diagnostic_steering = 2;
     state_machine_update();   // 状态机 + 舵轮解算
@@ -834,6 +781,10 @@ void robot_control_tick(uint32_t tick_ms)
 #if VISION_NO_OPS_RESPONSE_TEST
     response_reports();
 #endif
+    uint8_t was_odom_ready = odom_ready;
+    chassis_odometry_update(HAL_GetTick(), gyro[2], imu_ready, control_mode == 3);
+    odom_ready = chassis_odometry_ready();
+    if (!was_odom_ready && odom_ready) led_set_running();
     vision_diagnostics();
     for (uint8_t axis = 0; axis < 3; ++axis) {
         kalman_filter_accel(accel[axis], &accel_true[axis], &accel_bias[axis], axis);

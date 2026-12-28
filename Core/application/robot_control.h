@@ -29,7 +29,7 @@ typedef enum {
 typedef struct {
     auto_route_state_t state;
     uint8_t mode;
-    uint8_t ops_ready;
+    uint8_t odometry_ready;
     uint8_t position_valid;
     uint8_t route_index;    /* 0=去程，1=回程，2=完成 */
     float position[3];     /* x(mm), y(mm), angle(deg)，50Hz 快照 */
@@ -39,7 +39,7 @@ typedef struct {
     uint32_t arrival_ms[AUTO_ROUTE_POINT_COUNT]; /* 归零确认起算，含停留时间 */
 } auto_route_debug_t;
 
-/* 可由 GDB/调试器直接读取，不占用 OPS 串口。 */
+/* 可由 GDB/调试器直接读取。 */
 extern volatile auto_route_debug_t g_auto_route;
 
 void robot_control_init(void);

@@ -31,9 +31,10 @@ static const int32_t steer_zero_ecd_cfg[SWERVE_MODULE_COUNT] = { 5444, 5, 6666, 
  * 若旋转时四个舵向角方向全部反转，把所有值改为 -1。 */
 static const float steer_dir[SWERVE_MODULE_COUNT] = { -1.0f, -1.0f, -1.0f, -1.0f };
 
-/* 轮向正转方向：+1 = M3508 正转时车轮向前，-1 = 向后(镜像安装)。
- * 左侧两个模组(1左后 2左前)镜像安装，正转向后，取 -1。 */
-static const float drive_dir[SWERVE_MODULE_COUNT] = { 1.0f, -1.0f, -1.0f, 1.0f };
+/* M3508 sign map from the lifted chassis direction test. This sign is used
+ * for both motor output and measured wheel speed, so odometry follows the
+ * same physical-forward convention as the automatic controller. */
+static const float drive_dir[SWERVE_MODULE_COUNT] = { -1.0f, 1.0f, 1.0f, -1.0f };
 
 /* GM6020 角度环：误差(rad) -> 目标转速(rpm)
  *   纯比例控制，先不加积分(Ki)和微分(Kd)，避免上电振荡。

@@ -32,9 +32,6 @@
 /* USER CODE BEGIN Includes */
 // 自定义头文件
 #include "scheduler.h"   // 1kHz 时基 + 延时事件调度
-#if OPS_COMM_TEST_ONLY
-#include "ops_comm_test.h"    // test/ 下的 OPS 台架测试
-#endif
 #include "../application/robot_control.h"  // 应用控制链
 
 
@@ -104,7 +101,6 @@ int main(void)
   MX_GPIO_Init();
   MX_DMA_Init();
   MX_CAN1_Init();
-  MX_USART1_UART_Init();
   MX_USART3_UART_Init();
   MX_CAN2_Init();
   MX_SPI1_Init();       // 初始化 SPI1 通信外设，SPI1 是 STM32 内部的一个硬件通信模块，负责按 SPI 协议与外部芯片交换数据
@@ -112,14 +108,9 @@ int main(void)
   host_comm_init();     // 初始化上位机通信的软件状态，接收到的坐标，记录目前还没收到内容，当前底盘状态
   MX_USB_DEVICE_Init(); // 初始化并启动 USB 设备
   /* USER CODE BEGIN 2 */
-#if OPS_COMM_TEST_ONLY
-    ops_comm_test_init();
-    timebase_init();
-#else
     robot_control_init();    // 应用层初始化：通信、传感器、CAN、遥控、PID
     timebase_init();         // 启动 TIM6@1kHz 时基 + DWT 微秒计时
     robot_control_start();   // 初始化完成，转正常运行态
-#endif
 
   /* USER CODE END 2 */
 
@@ -132,11 +123,7 @@ int main(void)
       if (g_tick_flag)
       {
           g_tick_flag = 0;
-#if OPS_COMM_TEST_ONLY
-          ops_comm_test_tick();
-#else
           robot_control_tick(g_tick);
-#endif
       }
 
       CDC_Poll_FS();

@@ -26,7 +26,7 @@ static inline float vision_alignment_cap(float error_deg, float trim)
         VISION_TRANSVERSE_REFERENCE_MM_S / fmaxf(side * trim, 0.0001f));
 }
 /* Bits agree with DIAG G: steering, no velocity, speed, yaw. A valid
- * instantaneous velocity needs two genuine OPS samples; a tick is not one. */
+ * instantaneous velocity needs two genuine odometry samples; a tick is not one. */
 static inline uint8_t vision_launch_blockers(uint8_t alignment, uint8_t velocity,
                                             float filtered, float raw, float yaw)
 {

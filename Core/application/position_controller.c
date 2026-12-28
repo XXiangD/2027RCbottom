@@ -160,7 +160,7 @@ static void observe(const position_feedback_t *p, uint32_t now)
     g_position_debug.raw_speed = hypotf(raw_x, raw_y);
 }
 
-/* No target, no output: reuse the real OPS velocity observer, not tick count
+/* No target, no output: reuse the real feedback velocity observer, not tick count
  * as evidence of stationarity. Invalid idle data cancels preparation only. */
 void position_controller_prepare(const position_feedback_t *p, uint32_t now)
 {
@@ -272,7 +272,7 @@ void position_controller_update(const position_feedback_t *p, uint32_t now,
                 } else tracking = 0;
 
                 /* A limited reference must not conceal a blocked chassis or
-                 * frozen-but-fresh OPS forever. Check displacement over a
+                 * frozen-but-fresh pose forever. Check displacement over a
                  * window, rather than noisy per-frame near-zero velocity. */
                 if (forward.velocity >= MOTION_STALL_COMMAND_MM_S) {
                     float progress = length - remaining;
@@ -428,7 +428,7 @@ void position_controller_update(const position_feedback_t *p, uint32_t now,
     float field_x = axis_x * drive_reference - axis_y * lateral.velocity;
     float field_y = axis_y * drive_reference + axis_x * lateral.velocity;
     float h = MOTION_ANGLE_SIGN * heading * 0.01745329252f;
-    /* OPS X-right,Y-forward -> chassis x-forward,y-left. */
+    /* Field x-right/y-forward -> body x-forward/y-left. */
     *vx = (-field_x * sinf(h) + field_y * cosf(h)) / MOTION_ACTUATOR_FULL_MM_S;
     *vy = -(field_x * cosf(h) + field_y * sinf(h)) / MOTION_ACTUATOR_FULL_MM_S;
     *wz = MOTION_ANGLE_SIGN * yaw.velocity / (MOTION_YAW_FULL_DEG_S * MOTION_AUTO_DRIVE_SCALE);

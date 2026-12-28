@@ -1,7 +1,7 @@
 #ifndef HOST_COMM_H
 #define HOST_COMM_H
 #include <stdint.h>
-/* USB: out_x,out_y\n -> uart_y,uart_x (legacy mapping). USART1 stays on OPS.
+/* USB: out_x,out_y\n -> uart_y,uart_x (legacy mapping). USART1 is unused.
  * Vision mode consumes these as forward_cm,left_cm after explicit RC arming. */
 extern volatile int32_t uart_x;
 extern volatile int32_t uart_y;

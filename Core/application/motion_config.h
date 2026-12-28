@@ -8,19 +8,15 @@
 #define MOTION_AUTO_ENABLED             1
 #endif
 
-/* Provisional values, NOT measurements of this robot.
- * Conditional seed: IF the reported 0.9 m stop began at 3 m/s, equivalent
- * constant deceleration is 5 m/s^2. We command at most 4 and predict stops
- * with 3 m/s^2, plus jerk and delay; the report does not establish traction.
- * Mapping: OPS speed at 6000 rotor rpm, drive_scale=1, straight steady motion.
- * Do not confuse this with RC scale=2 (12000 rpm), or motor no-load speed. */
-#define MOTION_FULL_SPEED_MM_S         3000.0f
-#define MOTION_CRUISE_MM_S             3000.0f
+/* Provisional encoder/IMU mapping: 55 mm wheel, 19:1 M3508 reduction, 6000 rotor
+ * rpm gives about 909 mm/s. Keep initial automatic cruise below that estimate. */
+#define MOTION_FULL_SPEED_MM_S          910.0f
+#define MOTION_CRUISE_MM_S              500.0f
 /* Same rotor-command headroom as RC multiplier=2, not twice the ground-speed
  * target. Normalize BOTH translation and yaw by this independent auto scale. */
 #define MOTION_AUTO_DRIVE_SCALE         2.0f
 #define MOTION_ACTUATOR_FULL_MM_S       (MOTION_FULL_SPEED_MM_S * MOTION_AUTO_DRIVE_SCALE)
-/* Bounded OPS ground-speed correction for the provisional rotor/ground map.
+/* Bounded ground-speed correction for the provisional rotor/ground map.
  * Multiplicative: zero reference always means zero drive speed. These are
  * commissioning gains, not a slip observer. Freeze learning during braking
  * and upward learning while the inner current loop is limited. */
@@ -32,11 +28,11 @@
 #define MOTION_SPEED_TRIM_MIN_MM_S      300.0f
 #define MOTION_SPEED_TRIM_OBS_MIN_MM_S  150.0f
 #define MOTION_SPEED_TRIM_DEADBAND      60.0f
-#define MOTION_ACCEL_MM_S2             4000.0f
-#define MOTION_BRAKE_MM_S2             4000.0f
+#define MOTION_ACCEL_MM_S2             1000.0f
+#define MOTION_BRAKE_MM_S2             1000.0f
 /* Stop-distance prediction reserves 25% deceleration authority. */
-#define MOTION_STOP_BRAKE_MM_S2        3000.0f
-#define MOTION_JERK_MM_S3              20000.0f
+#define MOTION_STOP_BRAKE_MM_S2          800.0f
+#define MOTION_JERK_MM_S3              5000.0f
 /* Coarsely aligned vision launch only: reach the existing acceleration ceiling sooner.
  * Brake prediction and braking retain the conservative ordinary jerk. */
 #ifndef MOTION_VISION_LAUNCH_JERK_MM_S3
@@ -62,16 +58,16 @@
 #define MOTION_MAX_CROSS_TRACK_MM       150.0f
 #define MOTION_MAX_TRACKING_ERROR_MM_S  600.0f
 #define MOTION_TRACKING_FAULT_MS        150U
-/* Keep the velocity reference close to OPS during acceleration, before the
+/* Keep the velocity reference close to measured wheel speed during acceleration, before the
  * hard tracking fault. This is NOT a wheel slip detector or brake estimator. */
 #define MOTION_SPEED_LEAD_MM_S         300.0f
-/* Vision-only launch headroom above measured OPS speed. Physical gain must
+/* Vision-only launch headroom above measured wheel speed. Physical gain must
  * be measured; acceleration, braking, current and fault limits still apply. */
 #define MOTION_VISION_SPEED_LEAD_MM_S  480.0f
 #define MOTION_STALL_COMMAND_MM_S      150.0f
 #define MOTION_STALL_PROGRESS_MM        10.0f
 #define MOTION_STALL_WINDOW_MS          500U
-#define MOTION_ROUTE_FORWARD_MM       6000.0f
+#define MOTION_ROUTE_FORWARD_MM        500.0f
 
 /* Only small heading-hold correction during translation. Large target heading
  * changes are rejected; a dedicated rotate-in-place planner is not provided. */
@@ -83,7 +79,7 @@
 #define MOTION_YAW_ACCEL_DEG_S2         30.0f
 #define MOTION_YAW_JERK_DEG_S3          120.0f
 
-/* Relative OPS-origin commissioning box, already intended for robot CENTER.
+/* Relative local-origin commissioning box, already intended for robot CENTER.
  * Not an automatic badminton boundary detector: measure chassis radius,
  * orientation and clearance, then set these inside the actual free space. */
 #define MOTION_FIELD_X_MIN_MM           (-2000.0f)

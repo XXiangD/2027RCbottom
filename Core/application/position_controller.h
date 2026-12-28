@@ -17,8 +17,7 @@ typedef enum {
     POSITION_HOLD_DRIFT, POSITION_ACTUATOR_LOST, POSITION_NO_PROGRESS
 } position_fault_t;
 
-/* Atomic OPS snapshot metadata, not the 1 kHz control tick masquerading as
- * sensor sample time. Duplicate frames never update the velocity estimate. */
+/* Atomic local-odometry snapshot metadata. */
 typedef struct {
     float x, y, angle, angular_rate;
     uint32_t sample_ms, sequence;
@@ -37,7 +36,7 @@ typedef struct {
     float command_speed, command_accel, lateral_speed;
     float stop_distance_mm, heading_error;
     float tracking_error_mm_s, speed_reference_cap_mm_s;
-    float speed_trim, drive_reference_mm_s; /* latter is rotor-equivalent, NOT OPS speed */
+    float speed_trim, drive_reference_mm_s; /* planned ground speed before actuator mapping */
     uint8_t drive_limited;
     /* WAIT blockers: steering=1, no velocity=2, speed=4, yaw=8,
      * ordinary-auto settling=16, fault=32. Zero outside WAIT; observational only. */
@@ -55,7 +54,7 @@ typedef struct {
 extern volatile position_fault_snapshot_t g_position_fault;
 
 void position_controller_init(void);
-/* Explicit re-arm only while stopped. A fault never clears on fresh OPS data. */
+/* Explicit re-arm only while stopped. */
 void position_controller_reset(void);
 /* Select vision launch response only while idle, after explicit RC re-arm. */
 void position_controller_use_vision_profile(void);

@@ -18,19 +18,8 @@ project(2027bottom C CXX ASM)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD 11)
 
-# ON: bench firmware from test/, only GPIO, USART1 and the 1 kHz timebase are started.
-# OFF (default): full robot firmware.
-option(OPS_COMM_TEST_ONLY "Build UART1-only OPS communication test" OFF)
-if(OPS_COMM_TEST_ONLY)
-    add_compile_definitions(OPS_COMM_TEST_ONLY=1)
-else()
-    add_compile_definitions(OPS_COMM_TEST_ONLY=0)
-endif()
-
+# Optional bounded CAN wheel-response test. Normal firmware uses encoder/IMU odometry.
 option(VISION_NO_OPS_RESPONSE_TEST "Build bounded CAN wheel-response test without OPS" OFF)
-if(VISION_NO_OPS_RESPONSE_TEST AND OPS_COMM_TEST_ONLY)
-    message(FATAL_ERROR "Choose either OPS communication test or no-OPS response test")
-endif()
 if(VISION_NO_OPS_RESPONSE_TEST)
     add_compile_definitions(VISION_NO_OPS_RESPONSE_TEST=1)
 else()
@@ -71,7 +60,7 @@ endif ()
 
 include_directories(Core/Inc Drivers/STM32F4xx_HAL_Driver/Inc Drivers/STM32F4xx_HAL_Driver/Inc/Legacy Drivers/CMSIS/Device/ST/STM32F4xx/Include Drivers/CMSIS/Include)
 
-add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32F407xx -DSKIP_BMI088)  # TODO: 调试完CAN2后删掉 -DSKIP_BMI088
+add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32F407xx)
 
 file(GLOB_RECURSE SOURCES "Core/*.*" "Drivers/*.*")
 
@@ -88,11 +77,6 @@ set(LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/STM32F407IGHX_FLASH.ld)
 add_link_options(-Wl,-gc-sections,--print-memory-usage,-Map=${PROJECT_BINARY_DIR}/${PROJECT_NAME}.map)
 add_link_options(-mcpu=cortex-m4 -mthumb -mthumb-interwork)
 add_link_options(-T ${LINKER_SCRIPT})
-
-if(OPS_COMM_TEST_ONLY)
-    list(APPEND SOURCES ${CMAKE_SOURCE_DIR}/test/ops_comm_test.c)
-    include_directories(test Core/application)
-endif()
 
 add_executable(${PROJECT_NAME}.elf ${SOURCES} ${LINKER_SCRIPT})
 
