@@ -36,6 +36,11 @@ void swerve_chassis_stop(void);
 /* 舵向回零、驱动停：上电及失能期间调用，把轮子拉回正前方 */
 void swerve_chassis_home(void);
 
+/* 新增：给所有启用模组设置相对车头的固定舵角（弧度），驱动目标置零。 */
+void swerve_chassis_set_stationary_angle(float angle_rad);
+/* 新增（视觉首落点清积分）：统一清除所有启用舵轮的速度环积分。 */
+void swerve_chassis_reset_steer_integrals(void);
+
 /* 设置驱动速度倍率，范围 [0, 2]，默认 1.0；0 完全停车，2 满量程翻倍 */
 void swerve_chassis_set_drive_scale(float scale);
 

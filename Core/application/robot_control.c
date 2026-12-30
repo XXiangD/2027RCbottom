@@ -417,7 +417,11 @@ static void vision_chassis_update(void)
     return;
 #endif
     if (g_auto_route.state == AUTO_ROUTE_WAIT_COMMAND) {
-        swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
+        /* 替换：原先给整车零速度并沿用目标舵角。现在驱动目标仍为零，
+         * 四轮使用配置中的视觉待命舵角。接口使用弧度，因此先把角度换算成弧度。 */
+        // 自动视觉待命舵角改为 +45° 时停用的原调用：
+        // swerve_chassis_set_velocity(0.0f, 0.0f, 0.0f);
+        swerve_chassis_set_stationary_angle(MOTION_VISION_STANDBY_STEER_DEG * 0.01745329252f);
         chassis_pose_t pos;
         chassis_odometry_copy(&pos);
         uint32_t now = HAL_GetTick();
@@ -442,6 +446,9 @@ static void vision_chassis_update(void)
         g_auto_route.target[1] = y;
         g_auto_route.target[2] = pos.angle;
         position_controller_set_target(x, y, pos.angle);
+        if (!position_controller_faulted()) { // 新增（视觉首落点清积分）：旧协议目标校验通过后才清零。
+            swerve_chassis_reset_steer_integrals(); // 从待命切到首个相对落点，四轮只清一次。
+        }
         vision_final = 1; /* Legacy relative command is still one-shot. */
         g_auto_route.state = AUTO_ROUTE_MOVING;
         const char *reply = position_controller_faulted() ?
@@ -533,6 +540,7 @@ void robot_control_host_packet(int kind, const int32_t v[5])
         if (g_auto_route.state != AUTO_ROUTE_WAIT_COMMAND) goto reply_target;
         position_controller_set_target(x, y, pos.angle);
         if (position_controller_faulted()) goto reply_target;
+        swerve_chassis_reset_steer_integrals(); // 新增（视觉首落点清积分）：首个绝对落点受理后、预转舵前清一次。
         vision_stream = 1;
         vision_started_ms = now;
         vision_first_x = x; vision_first_y = y;
@@ -583,6 +591,7 @@ static void vision_diagnostics(void)
     static uint32_t last_ms, last_sequence, last_event_ms, last_steer_ms, signature = UINT32_MAX;
     static uint8_t active, moving, moving_frames, capture_started;
     static uint32_t capture_start_ms;
+    static uint32_t last_wheel_sample_ms; // 新增（2 ms 轮速复测）：记录上一帧四轮采样时刻。
     uint32_t now = HAL_GetTick();
     if (control_mode != 4 && !active) return;
     if (session != vision_session) {
@@ -623,8 +632,26 @@ static void vision_diagnostics(void)
     if (!capture_started) {
         capture_started = 1;
         capture_start_ms = now;
+        last_wheel_sample_ms = now - 2U; // 新增（2 ms 轮速复测）：启动窗口立即采第一帧。
     }
     uint8_t fast_capture = now - capture_start_ms < 500U;
+    /* 新增（2 ms 轮速复测）：V 一帧记录四轮反馈与有效驱动目标，最后附左后舵角误差。 */
+    if (fast_capture && now - last_wheel_sample_ms >= 2U && // 起步 500 ms 内每 2 ms 采样。
+        g_position_debug.state != POSITION_HOLD && g_position_debug.state != POSITION_FAULT) { // 停稳或故障时停止。
+        last_wheel_sample_ms = now; // 用实际 HAL tick 记录采样时刻。
+        const swerve_module_state_t *rr = swerve_module_get_state(0); // 右后。
+        const swerve_module_state_t *rl = swerve_module_get_state(1); // 左后。
+        const swerve_module_state_t *fl = swerve_module_get_state(2); // 左前。
+        const swerve_module_state_t *fr = swerve_module_get_state(3); // 右前。
+        int n = snprintf(line, sizeof(line), "DIAG V %ld %lu %ld %ld %ld %ld %ld %ld %ld %ld %ld\r\n",
+            (long)session, (unsigned long)now, // 会话号与板端采样时间。
+            diagnostic_integer(rr->wheel_speed), diagnostic_integer(rl->wheel_speed), // 后轮反馈 rpm。
+            diagnostic_integer(fl->wheel_speed), diagnostic_integer(fr->wheel_speed), // 前轮反馈 rpm。
+            diagnostic_integer(rr->effective_speed), diagnostic_integer(rl->effective_speed), // 后轮有效目标 rpm。
+            diagnostic_integer(fl->effective_speed), diagnostic_integer(fr->effective_speed), // 前轮有效目标 rpm。
+            diagnostic_integer(fabsf(remainderf(rl->target_angle - rl->angle, 6.283185307f)) * 57295.7795f)); // 左后误差，毫度。
+        if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n); // 成帧后入 USB 诊断队列。
+    }
     if (now - last_ms < (fast_capture ? 10U : 50U)) {
         /* Offset this five-record burst from D/X/R/W. The diagnostic queue
          * admits only eight records; appending S to the main burst loses data.
@@ -670,6 +697,7 @@ static void vision_diagnostics(void)
             diagnostic_integer(p.y * 1000.0f), diagnostic_integer(g_position_debug.raw_speed));
         if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n);
     }
+    if (fast_capture) return; // 2 ms 轮速复测：原起步窗口的四条 W 由一条 V 替代，窗口结束后继续发送 W。
     for (uint8_t i = 0; i < 4; ++i) {
         const swerve_module_state_t *m = swerve_module_get_state(i);
         if (!m) continue;

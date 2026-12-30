@@ -38,6 +38,9 @@ static float y, speed, command, accel_limit = MOTION_ACCEL_MM_S2, peak;
 static uint8_t reset_pending, protection;
 static uint32_t presteer_start;
 static float drive_scale=1, gain=1, manual_vx, manual_vy, manual_wz;
+/* 新增：记录固定舵角接口的调用次数，便于检查待命逻辑的作用范围。 */
+static unsigned standby_count;
+static unsigned steer_integral_reset_count; // 新增（视觉首落点清积分）：记录清积分调用次数。
 
 uint32_t HAL_GetTick(void) { return now; }
 int HAL_GPIO_ReadPin(void *p, uint16_t n) { (void)p; (void)n; return 0; }
@@ -115,6 +118,19 @@ void swerve_chassis_home(void) { command = 0;
 #if VISION_NO_OPS_RESPONSE_TEST
     manual_vx=manual_vy=manual_wz=0;
 #endif
+}
+/* 新增：模拟固定舵角接口，核对双上、自动保护和待命舵角，并模拟零驱动目标。 */
+void swerve_chassis_set_stationary_angle(float angle_rad)
+{
+    assert(vision && protection && rc.rc.s[0] == RC_SW_UP && rc.rc.s[1] == RC_SW_UP);
+    assert(fabsf(angle_rad - MOTION_VISION_STANDBY_STEER_DEG * 0.01745329252f) < 0.0001f);
+    ++standby_count;
+    manual_vx = manual_vy = manual_wz = 0.0f;
+}
+/* 新增（视觉首落点清积分）：用计数模拟四轮清积分接口。 */
+void swerve_chassis_reset_steer_integrals(void)
+{
+    ++steer_integral_reset_count; // 每调用一次就记录一次。
 }
 void swerve_chassis_stop(void) { command=manual_vx=manual_vy=manual_wz=0; }
 void swerve_chassis_set_drive_scale(float scale) { drive_scale=scale; }
@@ -252,6 +268,8 @@ static void test_manual(void)
     }
     rc.rc.ch[0]=10;tick();assert(manual_wz==0);
     rc.rc.ch[0]=0;tick();assert(manual_wz==0);
+    /* 新增：手动控制期间不能调用视觉待命舵角。 */
+    assert(standby_count == 0);
     puts("manual translation rotated 180 degrees both ways; yaw, deadband and scale 0/1/2 preserved");
 #if !VISION_NO_OPS_RESPONSE_TEST
     int32_t test_request[5]={1,1,1,0,0};
@@ -265,6 +283,40 @@ static void send_coordinate(int32_t forward, int32_t left)
     uart_y = forward; uart_x = left;
     ++g_host_comm.valid_lines;
     g_host_comm.last_frame_ms = now;
+}
+
+/* 新增：验证待命舵角只在视觉等待落点期间生效，收目标或切手动后停止下发。 */
+static void test_vision_standby(void)
+{
+    vision = 1;
+    rc.rc.s[0] = RC_SW_UP;
+    rc.rc.s[1] = RC_SW_MID;
+    robot_control_init();
+    robot_control_start();
+    ticks(30);
+    assert(g_auto_route.mode == 1 && standby_count == 0);
+    rc.rc.s[1] = RC_SW_UP;
+    ticks(30);
+    assert(g_auto_route.mode == 4 && g_auto_route.state == AUTO_ROUTE_WAIT_COMMAND);
+    assert(standby_count > 0 && manual_vx == 0 && manual_vy == 0 && manual_wz == 0);
+    unsigned before_target = standby_count;
+    assert(steer_integral_reset_count == 0); // 新增：手动和视觉待命期间均不清积分。
+    int32_t target[5] = {1, 1, 1200, 0, 1};
+    target[0] = 0; // 新增：构造会话号错误的落点。
+    robot_control_host_packet(3, target); // 新增：检查拒绝路径。
+    assert(steer_integral_reset_count == 0); // 新增：被拒绝的落点不清积分。
+    target[0] = 1; // 新增：恢复有效会话号。
+    robot_control_host_packet(3, target);
+    assert(strstr(last_reply, "ACCEPTED final"));
+    assert(steer_integral_reset_count == 1); // 新增：受理首个落点时清一次。
+    ticks(20);
+    assert(standby_count == before_target);
+    robot_control_host_packet(3, target); // 新增：重发同一个落点。
+    assert(steer_integral_reset_count == 1); // 新增：控制循环和重复落点都不再次清零。
+    rc.rc.s[1] = RC_SW_MID;
+    ticks(20);
+    assert(g_auto_route.mode == 1 && standby_count == before_target);
+    puts("vision standby angle applies only while waiting for the first target");
 }
 
 static void test_vision(void)
@@ -423,6 +475,8 @@ int main(int argc, char **argv)
 #endif
     if (!strcmp(argv[1], "rolling")) { test_rolling(); return 0; }
     if (!strcmp(argv[1], "vision")) { test_vision(); return 0; }
+    /* 新增：允许测试脚本单独运行视觉待命用例。 */
+    if (!strcmp(argv[1], "standby")) { test_vision_standby(); return 0; }
     if (!strcmp(argv[1], "manual")) { test_manual(); return 0; }
     if (!strcmp(argv[1], "low-gain")) gain=.75f;
     if (!strcmp(argv[1], "half-gain")) gain=.5f;

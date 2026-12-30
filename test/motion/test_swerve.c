@@ -106,5 +106,37 @@ int main(void)
         assert(swerve_module_get_state(i)->drive_output==0);
         assert(swerve_module_get_state(i)->steer_output==0);
     }
+    /* 新增：从接近 180° 的位置测试，待命仍使用指定舵角，驱动为零，回位仍到 0°。 */
+    ++now;
+    for (unsigned i = 0; i < 4; ++i)
+        steers[i].ecd = (zero[i] + 4096U) % 8192U;
+    refresh();
+    swerve_chassis_update();
+    const float standby_angle_rad = -0.78539816f;
+    swerve_chassis_set_stationary_angle(standby_angle_rad);
+    swerve_chassis_update();
+    for (unsigned i = 0; i < 4; ++i) {
+        const swerve_module_state_t *module = swerve_module_get_state(i);
+        assert(fabsf(module->target_angle - standby_angle_rad) < 0.0001f);
+        assert(module->target_speed == 0.0f && module->drive_output == 0);
+    }
+    for (unsigned tick = 0; tick < 3; ++tick) { // 新增：保持角度偏差，让模组积累旧积分。
+        ++now; // 推进模拟时钟。
+        refresh(); // 更新模拟 CAN 反馈时间。
+        swerve_chassis_update(); // 运行一拍舵向速度环。
+    }
+    for (unsigned i = 0; i < 4; ++i) { // 新增（视觉首落点清积分）：确认四轮已积累旧值。
+        assert(swerve_module_get_state(i)->steer_integral != 0.0f); // 每轮都有非零积分。
+    }
+    swerve_chassis_reset_steer_integrals(); // 新增：模拟受理首个落点后的单次清零。
+    swerve_chassis_update(); // 新增：运行清零后的第一拍舵向 PID。
+    for (unsigned i = 0; i < 4; ++i) { // 新增：核对每轮清零后的积分。
+        const swerve_module_state_t *module = swerve_module_get_state(i); // 读取该轮的 PID 诊断。
+        float speed_error = module->steer_speed_ref - module->steer_speed; // 计算这一拍的速度误差。
+        assert(fabsf(module->steer_integral - 0.5f * speed_error) < 0.001f); // 积分只含清零后的第一拍。
+    }
+    swerve_chassis_home();
+    for (unsigned i = 0; i < 4; ++i)
+        assert(swerve_module_get_state(i)->target_angle == 0.0f);
     puts("swerve current bounds, pre-steer, saturation recovery and CAN timeout passed");
 }

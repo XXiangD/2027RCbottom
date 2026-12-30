@@ -34,6 +34,8 @@ cc -std=c11 "${MOTION_TEST_OPT:--O2}" -Wall -Wextra -Werror \
 "$bin" half-gain
 "$bin" manual
 "$bin" vision
+# 新增：单独检查视觉待命舵角和模式切换。
+"$bin" standby
 "$bin" rolling
 
 cc -std=c11 "${MOTION_TEST_OPT:--O2}" -Wall -Wextra -Werror \

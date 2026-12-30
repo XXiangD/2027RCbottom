@@ -130,12 +130,38 @@ void swerve_chassis_set_drive_scale(float scale)
     s_drive_scale = scale;
 }
 
-void swerve_chassis_home(void)
+/* 替换：四轮循环原先逐轮回 0°，现在向所有启用模组下发指定舵角和零驱动目标。 */
+void swerve_chassis_set_stationary_angle(float angle_rad)
 {
-    /* 舵向强制归零(前侧朝前)、驱动停；上电及失能期间调用 */
     for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; i++) {
         if (module_active(i)) {
-            swerve_module_home(i);
+            swerve_module_set_stationary_angle(i, angle_rad);
+        }
+    }
+}
+
+// 自动视觉待命舵角改为 +45° 时替换的原四轮回零实现：
+// void swerve_chassis_home(void)
+// {
+//     /* 舵向强制归零(前侧朝前)、驱动停；上电及失能期间调用 */
+//     for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; i++) {
+//         if (module_active(i)) {
+//             swerve_module_home(i);
+//         }
+//     }
+// }
+/* 回零入口保留，原先在此逐轮回零，现在复用固定舵角接口并传入 0。 */
+void swerve_chassis_home(void)
+{
+    swerve_chassis_set_stationary_angle(0.0f);
+}
+
+/* 新增（视觉首落点清积分）：让各轮以相同的积分起点转向落点。 */
+void swerve_chassis_reset_steer_integrals(void)
+{
+    for (uint8_t i = 0; i < SWERVE_MODULE_COUNT; ++i) { // 遍历舵轮模组。
+        if (module_active(i)) { // 仅处理已启用的模组。
+            swerve_module_reset_steer_integral(i); // 清零该轮的舵向速度环积分。
         }
     }
 }

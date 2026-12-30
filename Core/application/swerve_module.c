@@ -144,6 +144,15 @@ static void reset_pid_state(motor_pid_t *pid)
     pid->i_out  = 0.0f;
 }
 
+/* 新增（视觉首落点清积分）：丢弃上一段转舵留下的积分。 */
+void swerve_module_reset_steer_integral(uint8_t module_id)
+{
+    if (module_id >= SWERVE_MODULE_COUNT) { // 拒绝无效的模组编号。
+        return; // 编号无效时结束，避免访问数组越界。
+    }
+    steer_speed_pid[module_id].i_out = 0.0f; // 只清 GM6020 速度环的积分项。
+}
+
 /* 初始化指定模组：清零状态、加载零点配置、初始化三路 PID */
 void swerve_module_init(uint8_t module_id)
 {
@@ -201,20 +210,40 @@ void swerve_module_stop(uint8_t module_id)
     reset_pid_state(&drive_pid[module_id]);
 }
 
-/* 归零模组：舵向强制回到正前方(0 rad)，轮速置 0，使能模组。
- * 跳过 90° 反转优化，确保物理上回到正前方位置。 */
-void swerve_module_home(uint8_t module_id)
+/* 替换：从原回零实现中提取固定舵角接口。目标舵角由写死的 0 改为传入角度，
+ * 驱动目标仍为零，并继续跳过 180° 翻转优化，保证物理舵角与命令一致。 */
+void swerve_module_set_stationary_angle(uint8_t module_id, float angle_rad)
 {
     if (module_id >= SWERVE_MODULE_COUNT) {
         return;
     }
 
     swerve_module_state_t *m = &module_states[module_id];
-    /* 直接锁目标到 0(前侧朝前)，不走 set_target 的 90° 反转优化，
-     * 即使当前舵向在 π 附近也会物理转 180° 回到正前方。 */
-    m->target_angle = 0.0f;
+    m->target_angle = wrap_angle(angle_rad);
     m->target_speed = 0.0f;
     m->enabled = 1;
+}
+
+// 自动视觉待命舵角改为 +45° 时替换的原单轮回零实现：
+// /* 归零模组：舵向强制回到正前方(0 rad)，轮速置 0，使能模组。
+//  * 跳过 90° 反转优化，确保物理上回到正前方位置。 */
+// void swerve_module_home(uint8_t module_id)
+// {
+//     if (module_id >= SWERVE_MODULE_COUNT) {
+//         return;
+//     }
+//
+//     swerve_module_state_t *m = &module_states[module_id];
+//     /* 直接锁目标到 0(前侧朝前)，不走 set_target 的 90° 反转优化，
+//      * 即使当前舵向在 π 附近也会物理转 180° 回到正前方。 */
+//     m->target_angle = 0.0f;
+//     m->target_speed = 0.0f;
+//     m->enabled = 1;
+// }
+/* 回零入口保留，现在向固定舵角接口传 0，模组仍回到正前方。 */
+void swerve_module_home(uint8_t module_id)
+{
+    swerve_module_set_stationary_angle(module_id, 0.0f);
 }
 
 /* 每控制拍调用：读取电机反馈 -> 更新角度/转速 -> 运行 PID -> 计算输出。

@@ -55,6 +55,10 @@ void swerve_module_stop(uint8_t module_id);
 /* 强制舵向归零(角度 0)、轮速 0，绕过 set_target 的 90° 反转优化。
  * 用于上电/失能回零：宁可转 180° 也要把前侧转朝前。 */
 void swerve_module_home(uint8_t module_id);
+/* 新增：指定单个模组的物理舵角（弧度），驱动目标为零，跳过翻转优化。 */
+void swerve_module_set_stationary_angle(uint8_t module_id, float angle_rad);
+/* 新增（视觉首落点清积分）：只清指定 GM6020 的速度环积分。 */
+void swerve_module_reset_steer_integral(uint8_t module_id);
 
 /* 读取反馈 + PID 计算，结果写入 steer_output / drive_output */
 void swerve_module_update(uint8_t module_id);

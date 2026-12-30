@@ -39,6 +39,10 @@
 #define MOTION_VISION_LAUNCH_JERK_MM_S3 60000.0f
 #endif
 #define MOTION_VISION_LAUNCH_MS         200U
+/* 新增：自动视觉等待首个落点时的舵角，车头正前方为 0°，向左为正。 */
+// 待命舵角改为 -45° 时停用的原设置：
+// #define MOTION_VISION_STANDBY_STEER_DEG   45.0f
+#define MOTION_VISION_STANDBY_STEER_DEG  -45.0f
 #define MOTION_LATERAL_ACCEL_MM_S2      200.0f
 #define MOTION_LATERAL_JERK_MM_S3       750.0f
 #define MOTION_LATERAL_SPEED_MM_S       120.0f
