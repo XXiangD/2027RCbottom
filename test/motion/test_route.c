@@ -135,6 +135,9 @@ void swerve_chassis_reset_steer_integrals(void)
 void swerve_chassis_stop(void) { command=manual_vx=manual_vy=manual_wz=0; }
 void swerve_chassis_set_drive_scale(float scale) { drive_scale=scale; }
 void swerve_chassis_update(void) {}
+// 四轮对准诊断版停用左后初调接口的测试替身：
+// void swerve_module_set_vision_presteer(uint8_t enabled) { (void)enabled; }
+void swerve_module_set_presteer_feedforward(uint8_t enabled) { (void)enabled; } // 新增：路由测试替代底层前馈接口。
 void led_init(void) {}
 void led_set_init(void) {}
 void led_set_running(void) {}

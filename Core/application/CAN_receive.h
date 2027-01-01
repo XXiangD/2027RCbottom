@@ -85,12 +85,11 @@ uint8_t CAN_copy_drive_feedback(uint8_t index, motor_measure_t *result);
 
 
 /**
-  * @brief          GM6020 转向电机 CAN2 0x1FF
-  * @param[in]      m1: (0x205) GM6020 转向电机控制电流, 范围 [-30000,30000]
-  * @param[in]      m2: (0x206) GM6020 转向电机控制电流, 范围 [-30000,30000]
-  * @param[in]      m3: (0x207) GM6020 转向电机控制电流, 范围 [-30000,30000]
-  * @param[in]      m4: (0x208) GM6020 转向电机控制电流
-  * @retval         none
+  * @brief          通过 CAN2 0x1FF 发送四路 GM6020 电压给定值，每路范围 [-25000, 25000]
+  * @param[in]      m1 电机 ID 1 的电压给定值（反馈帧 0x205）
+  * @param[in]      m2 电机 ID 2 的电压给定值（反馈帧 0x206）
+  * @param[in]      m3 电机 ID 3 的电压给定值（反馈帧 0x207）
+  * @param[in]      m4 电机 ID 4 的电压给定值（反馈帧 0x208）
   */
 extern void CAN_cmd_steer(int16_t m1, int16_t m2, int16_t m3, int16_t m4);
 

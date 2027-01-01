@@ -584,6 +584,12 @@ static long diagnostic_integer(float value)
     if (!isfinite(value)) return 0;
     return (long)fmaxf(-9999999.0f, fminf(9999999.0f, value));
 }
+/* 新增（四轮对准诊断）：按最短角度计算单轮舵向误差。 */
+static long diagnostic_steering_error_mdeg(const swerve_module_state_t *module)
+{
+    float error_rad = remainderf(module->target_angle - module->angle, 6.283185307f); // 处理跨越 ±180°。
+    return diagnostic_integer(fabsf(error_rad) * 57295.7795f); // 上报误差绝对值，单位毫度。
+}
 static void vision_diagnostics(void)
 {
     if (VISION_NO_OPS_RESPONSE_TEST) return;
@@ -635,7 +641,7 @@ static void vision_diagnostics(void)
         last_wheel_sample_ms = now - 2U; // 新增（2 ms 轮速复测）：启动窗口立即采第一帧。
     }
     uint8_t fast_capture = now - capture_start_ms < 500U;
-    /* 新增（2 ms 轮速复测）：V 一帧记录四轮反馈与有效驱动目标，最后附左后舵角误差。 */
+    /* 四轮对准诊断版：V 保留原字段，左后误差之后新增右后、左前、右前误差。 */
     if (fast_capture && now - last_wheel_sample_ms >= 2U && // 起步 500 ms 内每 2 ms 采样。
         g_position_debug.state != POSITION_HOLD && g_position_debug.state != POSITION_FAULT) { // 停稳或故障时停止。
         last_wheel_sample_ms = now; // 用实际 HAL tick 记录采样时刻。
@@ -643,13 +649,25 @@ static void vision_diagnostics(void)
         const swerve_module_state_t *rl = swerve_module_get_state(1); // 左后。
         const swerve_module_state_t *fl = swerve_module_get_state(2); // 左前。
         const swerve_module_state_t *fr = swerve_module_get_state(3); // 右前。
-        int n = snprintf(line, sizeof(line), "DIAG V %ld %lu %ld %ld %ld %ld %ld %ld %ld %ld %ld\r\n",
+        // 四轮对准诊断版替换的旧格式，只含左后误差：
+        // int n = snprintf(line, sizeof(line), "DIAG V %ld %lu %ld %ld %ld %ld %ld %ld %ld %ld %ld\r\n",
+        int n = snprintf(line, sizeof(line), "DIAG V %ld %lu %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld\r\n", // 仍用一条记录发送。
             (long)session, (unsigned long)now, // 会话号与板端采样时间。
             diagnostic_integer(rr->wheel_speed), diagnostic_integer(rl->wheel_speed), // 后轮反馈 rpm。
             diagnostic_integer(fl->wheel_speed), diagnostic_integer(fr->wheel_speed), // 前轮反馈 rpm。
             diagnostic_integer(rr->effective_speed), diagnostic_integer(rl->effective_speed), // 后轮有效目标 rpm。
             diagnostic_integer(fl->effective_speed), diagnostic_integer(fr->effective_speed), // 前轮有效目标 rpm。
-            diagnostic_integer(fabsf(remainderf(rl->target_angle - rl->angle, 6.283185307f)) * 57295.7795f)); // 左后误差，毫度。
+            // 四轮对准诊断版替换的旧左后误差写法：
+            // diagnostic_integer(fabsf(remainderf(rl->target_angle - rl->angle, 6.283185307f)) * 57295.7795f));
+            diagnostic_steering_error_mdeg(rl), diagnostic_steering_error_mdeg(rr), // 左后保留原位置，随后是右后。
+            diagnostic_steering_error_mdeg(fl), diagnostic_steering_error_mdeg(fr)); // 追加左前和右前，单位毫度。
+        // 起步诊断：前 60 ms 把左后目标舵速、实际舵速和输出追加到同一帧。
+        if (now - capture_start_ms < 60U && n >= 2 && n < (int)sizeof(line)) { // 复用 2 ms 采样时间和 USB 队列槽。
+            int body = n - 2; // 从原有 CRLF 前追加诊断字段。
+            int added = snprintf(line + body, sizeof(line) - (size_t)body, " %ld %ld %d\r\n", // 依次记录目标、反馈和有符号 CAN 指令。
+                diagnostic_integer(rl->steer_speed_ref), diagnostic_integer(rl->steer_speed), (int)rl->steer_output); // 舵速单位 rpm。
+            n = added > 0 ? body + added : added; // 合并长度，沿用下方检查。
+        }
         if (n > 0 && n < (int)sizeof(line)) host_comm_send_diagnostic(line, (uint16_t)n); // 成帧后入 USB 诊断队列。
     }
     if (now - last_ms < (fast_capture ? 10U : 50U)) {
@@ -805,6 +823,11 @@ void robot_control_tick(uint32_t tick_ms)
     swerve_chassis_set_auto_protection(control_mode == 2 || control_mode == 4, HAL_GetTick());
     diagnostic_steering = 2;
     state_machine_update();   // 状态机 + 舵轮解算
+    // 四轮对准诊断版停用左后初调入口：
+    // swerve_module_set_vision_presteer(!VISION_NO_OPS_RESPONSE_TEST && control_mode == 4 &&
+    //     g_position_debug.state == POSITION_WAIT_FEEDBACK);
+    swerve_module_set_presteer_feedforward(!VISION_NO_OPS_RESPONSE_TEST && control_mode == 4 &&
+        g_position_debug.state == POSITION_WAIT_FEEDBACK); // 新增（左后预转舵前馈）：只在视觉预转舵期间启用。
     swerve_chassis_update();  // 舵轮底盘更新
 #if VISION_NO_OPS_RESPONSE_TEST
     response_reports();

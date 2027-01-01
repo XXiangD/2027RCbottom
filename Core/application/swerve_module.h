@@ -63,6 +63,11 @@ void swerve_module_reset_steer_integral(uint8_t module_id);
 /* 读取反馈 + PID 计算，结果写入 steer_output / drive_output */
 void swerve_module_update(uint8_t module_id);
 
+// 四轮对准诊断版停用左后初调接口：
+// void swerve_module_set_vision_presteer(uint8_t enabled);
+/* 新增（左后预转舵前馈）：按当前视觉状态启停限幅补偿。 */
+void swerve_module_set_presteer_feedforward(uint8_t enabled);
+
 const swerve_module_state_t *swerve_module_get_state(uint8_t module_id);
 
 #ifdef __cplusplus

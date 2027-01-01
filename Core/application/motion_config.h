@@ -42,7 +42,15 @@
 /* 新增：自动视觉等待首个落点时的舵角，车头正前方为 0°，向左为正。 */
 // 待命舵角改为 -45° 时停用的原设置：
 // #define MOTION_VISION_STANDBY_STEER_DEG   45.0f
-#define MOTION_VISION_STANDBY_STEER_DEG  -45.0f
+// 自动视觉待命舵角微调至 -45.2° 时停用的原设置：
+// #define MOTION_VISION_STANDBY_STEER_DEG  -45.0f
+// 实测角差校准至 -45.57° 时停用的原设置：
+// #define MOTION_VISION_STANDBY_STEER_DEG  -45.2f // 本次微调只用于自动视觉等待首个落点。
+// 自动视觉起始舵角改为 -90° 时停用的原设置：
+// #define MOTION_VISION_STANDBY_STEER_DEG  -45.57f // 按左后轮实测角差校准两个测试方向。
+// 结束 -90° 待命、0° 落点的台架测试后停用的设置：
+// #define MOTION_VISION_STANDBY_STEER_DEG  -90.0f // 自动视觉等待首个落点时，舵轮朝车体右侧。
+#define MOTION_VISION_STANDBY_STEER_DEG  -45.57f // 恢复 -90° 台架测试前的自动视觉待命角。
 #define MOTION_LATERAL_ACCEL_MM_S2      200.0f
 #define MOTION_LATERAL_JERK_MM_S3       750.0f
 #define MOTION_LATERAL_SPEED_MM_S       120.0f
